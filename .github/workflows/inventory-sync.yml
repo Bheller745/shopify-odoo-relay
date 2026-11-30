@@ -1,20 +1,59 @@
 name: Inventory sync (Odoo -> Shopify)
 
-# Render's free tier sleeps the web service after inactivity, so an
-# in-process background scheduler never survives long enough to fire (see
-# the note in app.py near the bottom). This runs the schedule from outside
-# instead -- plain HTTP calls to the already-working /admin/inventory-sync
-# endpoint, which also has the side effect of keeping the service awake.
+# Render's free tier sleeps the web service after a period with no
+# incoming requests. A single fire-and-forget ping to start the sync job
+# doesn't stop that -- confirmed for real on 2026-11-24/30: the job died
+# partway through every time the workflow just fired one curl and quit,
+# but completed fine when polled continuously. This workflow starts the
+# job, then keeps polling its status every ~15s until it's done, which
+# keeps the service receiving requests for the whole ~15-minute run
+# instead of going quiet right after the first call.
 on:
   schedule:
     - cron: "*/15 * * * *"
   workflow_dispatch: {}
 
+# The job itself takes close to the full 15-minute interval -- without
+# this, a slow run could still be polling when the next scheduled one
+# starts, doubling up requests against Shopify's rate limit. Queue
+# instead of running both at once.
+concurrency:
+  group: inventory-sync
+  cancel-in-progress: false
+
 jobs:
   sync:
     runs-on: ubuntu-latest
     steps:
-      - name: Trigger Odoo -> Shopify inventory sync
+      - name: Trigger sync and poll until it finishes
         run: |
-          curl -sf -u ":${{ secrets.DASHBOARD_PASSWORD }}" \
-            "https://shopify-odoo-relay.onrender.com/admin/inventory-sync"
+          set -e
+          AUTH=":${{ secrets.DASHBOARD_PASSWORD }}"
+          BASE="https://shopify-odoo-relay.onrender.com"
+
+          start_resp=$(curl -sf -u "$AUTH" "$BASE/admin/inventory-sync")
+          echo "Started: $start_resp"
+          job_id=$(echo "$start_resp" | grep -o '"job_id":"[^"]*"' | cut -d'"' -f4)
+          if [ -z "$job_id" ]; then
+            echo "No job_id returned, nothing to poll"
+            exit 1
+          fi
+
+          # ~15 min of real work plus slack for cold starts/retries --
+          # 80 attempts * 15s = 20 minutes max before giving up.
+          for i in $(seq 1 80); do
+            sleep 15
+            status_resp=$(curl -sf -u "$AUTH" "$BASE/admin/inventory-sync/status?job_id=$job_id") || continue
+            echo "[$i] $status_resp" | head -c 300
+            echo
+            if echo "$status_resp" | grep -q '"status":"done"'; then
+              echo "Sync completed."
+              exit 0
+            fi
+            if echo "$status_resp" | grep -q '"status":"error"\|unknown job_id'; then
+              echo "Sync failed or lost its job state."
+              exit 1
+            fi
+          done
+          echo "Timed out waiting for the sync to finish."
+          exit 1
