@@ -6,20 +6,26 @@ name: Inventory sync (Odoo -> Shopify)
 # partway through every time the workflow just fired one curl and quit,
 # but completed fine when polled continuously. This workflow starts the
 # job, then keeps polling its status every ~15s until it's done, which
-# keeps the service receiving requests for the whole ~15-minute run
-# instead of going quiet right after the first call.
+# keeps the service receiving requests for the whole run instead of
+# going quiet right after the first call.
+#
+# Schedule is every 30 minutes, not 15 -- measured for real on
+# 2026-12-02: a full catalog run takes ~20 minutes on its own, which
+# makes an actual 15-minute cadence physically impossible (can't finish
+# a 20-minute job every 15 minutes). 30 minutes leaves real margin.
 on:
   schedule:
-    - cron: "*/15 * * * *"
+    - cron: "*/30 * * * *"
   workflow_dispatch: {}
 
-# The job itself takes close to the full 15-minute interval -- without
-# this, a slow run could still be polling when the next scheduled one
-# starts, doubling up requests against Shopify's rate limit. Queue
-# instead of running both at once.
+# cancel-in-progress: true, not false -- if a run is ever still going
+# when the next one starts (catalog growth, a slow Shopify API day), a
+# fresh attempt reflecting current state is more useful than finishing
+# a stale one, and this avoids queued runs piling up indefinitely if a
+# job ever runs long.
 concurrency:
   group: inventory-sync
-  cancel-in-progress: false
+  cancel-in-progress: true
 
 jobs:
   sync:
@@ -39,9 +45,12 @@ jobs:
             exit 1
           fi
 
-          # ~15 min of real work plus slack for cold starts/retries --
-          # 80 attempts * 15s = 20 minutes max before giving up.
-          for i in $(seq 1 80); do
+          # Measured for real on 2026-12-02: a full catalog run takes
+          # ~20 minutes on its own, which left zero margin at the old
+          # 80-attempt/20-minute budget -- it timed out right at the wire.
+          # 160 attempts * 15s = 40 minutes, enough headroom for catalog
+          # growth and the occasional slow run without cutting it close.
+          for i in $(seq 1 160); do
             sleep 15
             status_resp=$(curl -sf -u "$AUTH" "$BASE/admin/inventory-sync/status?job_id=$job_id") || continue
             echo "[$i] $status_resp" | head -c 300
