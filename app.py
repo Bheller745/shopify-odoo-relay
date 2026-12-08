@@ -2726,14 +2726,17 @@ def embedded_app():
 <div class="tabs">
   <button class="tab-btn active" id="tab-orders-btn">Orders</button>
   <button class="tab-btn" id="tab-products-btn">Products</button>
+  <button class="tab-btn" id="tab-inventory-btn">Inventory</button>
 </div>
 <div id="orders-content">Loading...</div>
 <div id="products-content" style="display:none">Loading...</div>
+<div id="inventory-content" style="display:none">Loading...</div>
 </div>
 <script>{FILTER_JS}
 const ODOO_BASE_URL = {json.dumps(ODOO_URL)};
 let currentDays = 60;
 let productsLoaded = false;
+let inventoryLoaded = false;
 async function getAuthHeaders() {{
   const token = await shopify.idToken();
   return {{ 'Authorization': 'Bearer ' + token }};
@@ -2762,17 +2765,34 @@ async function loadProducts() {{
   wireProductFilters();
   productsLoaded = true;
 }}
+async function loadInventory() {{
+  const el = document.getElementById('inventory-content');
+  el.innerHTML = 'Loading...';
+  const resp = await fetch('/app/inventory-data', {{ headers: await getAuthHeaders() }});
+  if (!resp.ok) {{
+    el.innerHTML = '<s-banner tone="critical"><s-paragraph>Failed to load (' + resp.status + '): ' + await resp.text() + '</s-paragraph></s-banner>';
+    return;
+  }}
+  el.innerHTML = await resp.text();
+  wireInventoryFilters();
+  inventoryLoaded = true;
+}}
 function switchTab(tab) {{
   const ordersBtn = document.getElementById('tab-orders-btn');
   const productsBtn = document.getElementById('tab-products-btn');
+  const inventoryBtn = document.getElementById('tab-inventory-btn');
   document.getElementById('orders-content').style.display = (tab === 'orders') ? '' : 'none';
   document.getElementById('products-content').style.display = (tab === 'products') ? '' : 'none';
+  document.getElementById('inventory-content').style.display = (tab === 'inventory') ? '' : 'none';
   ordersBtn.classList.toggle('active', tab === 'orders');
   productsBtn.classList.toggle('active', tab === 'products');
+  inventoryBtn.classList.toggle('active', tab === 'inventory');
   if (tab === 'products' && !productsLoaded) loadProducts();
+  if (tab === 'inventory' && !inventoryLoaded) loadInventory();
 }}
 document.getElementById('tab-orders-btn').addEventListener('click', function() {{ switchTab('orders'); }});
 document.getElementById('tab-products-btn').addEventListener('click', function() {{ switchTab('products'); }});
+document.getElementById('tab-inventory-btn').addEventListener('click', function() {{ switchTab('inventory'); }});
 loadOrders();
 </script>
 </body></html>"""
@@ -2814,6 +2834,16 @@ def app_products_data():
     except urllib.error.HTTPError as e:
         return jsonify({"error": f"Shopify API error: {e.code} {e.read().decode()[:500]}"}), 502
     return Response(render_products_section(rows), mimetype="text/html")
+
+
+@app.route("/app/inventory-data", methods=["GET"])
+def app_inventory_data():
+    """Embedded-app equivalent of /dashboard/inventory-data -- same shared
+    snapshot, just session-token auth instead of Basic Auth since this is
+    what Shopify Admin's iframe can actually send."""
+    if not check_session_token_auth():
+        return Response("Invalid session token", 401, {"X-Shopify-Retry-Invalid-Session-Request": "1"})
+    return Response(render_inventory_section(_latest_inventory_snapshot), mimetype="text/html")
 
 
 @app.route("/healthz", methods=["GET"])
