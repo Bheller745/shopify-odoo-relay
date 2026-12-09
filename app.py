@@ -726,6 +726,30 @@ def cancel_or_flag_mos(order_ref):
                 })
 
 
+def cancel_or_flag_pickings(order_ref, sale_order_id):
+    """Mirrors cancel_or_flag_mos's safety split, but for the delivery
+    itself: a full refund means the package shouldn't go out, but only if
+    it hasn't gone out already. Anything not yet done is safe to cancel
+    outright (releases the reservation back to stock); anything already
+    done gets a chatter flag instead since the item (and the question of
+    whether it needs to come back) now needs a human decision, not a
+    silent rewrite of history."""
+    pickings = odoo("stock.picking", "search_read",
+        [[("sale_id", "=", sale_order_id), ("state", "!=", "cancel")]], {"fields": ["id", "state", "name"]})
+    for p in pickings:
+        if p["state"] == "done":
+            odoo_safe("stock.picking", "message_post", [[p["id"]]], {
+                "body": f"Shopify order {order_ref} was fully refunded AFTER this delivery was already done -- review whether the item needs to come back to stock."
+            })
+        else:
+            try:
+                odoo("stock.picking", "action_cancel", [[p["id"]]])
+            except Exception:
+                odoo_safe("stock.picking", "message_post", [[p["id"]]], {
+                    "body": f"Shopify order {order_ref} was fully refunded but this delivery could not be auto-cancelled -- needs manual review."
+                })
+
+
 def find_order_by_shopify_id(shopify_order_id):
     if not shopify_order_id:
         return None
@@ -797,11 +821,12 @@ def sync_order_from_payload(payload):
     new_products = []
 
     if existing_id:
-        existing = odoo("sale.order", "read", [[existing_id]], {"fields": ["state", "x_invoice_checked", "x_backorder_checked", "x_refunded_amount"]})[0]
+        existing = odoo("sale.order", "read", [[existing_id]], {"fields": ["state", "x_invoice_checked", "x_backorder_checked", "x_refunded_amount", "amount_total"]})[0]
         existing_state = existing["state"]
         invoice_checked = existing["x_invoice_checked"]
         backorder_checked = existing["x_backorder_checked"]
         already_refunded = existing["x_refunded_amount"] or 0.0
+        existing_amount_total = existing["amount_total"] or 0.0
         update_vals = {"partner_id": partner_id, "x_discount_source": discount_source}
         if existing_state == "draft":
             # Safe to fully rebuild lines only pre-confirmation -- Odoo
@@ -815,6 +840,7 @@ def sync_order_from_payload(payload):
         invoice_checked = False
         backorder_checked = False
         already_refunded = 0.0
+        existing_amount_total = 0.0  # brand-new order, nothing to compare a refund against yet
         new_id = odoo("sale.order", "create", [{
             # Explicitly set name = order_ref so the Odoo order number
             # IS the Shopify order number (e.g. "920-36218") instead of
@@ -886,6 +912,12 @@ def sync_order_from_payload(payload):
             try:
                 process_refund(new_id, order_ref, delta)
                 odoo("sale.order", "write", [[new_id], {"x_refunded_amount": refunded_now}])
+                # Only a FULL refund implies the shipment itself should
+                # stop -- a partial refund (price adjustment, goodwill
+                # credit, etc.) says nothing about whether the order
+                # still ships, so leave pickings alone in that case.
+                if existing_amount_total and refunded_now >= existing_amount_total - 0.01:
+                    cancel_or_flag_pickings(order_ref, new_id)
             except Exception as e:
                 odoo_safe("sale.order", "message_post", [[new_id]], {
                     "body": f"Shopify refund of ${delta:.2f} could not be auto-reconciled ({str(e)[:300]}) -- needs manual review."
