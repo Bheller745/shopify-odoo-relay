@@ -1448,6 +1448,102 @@ def set_deny_inventory_policy(sku_filter=None, dry_run=False, odoo_call=odoo, on
     return results
 
 
+def sync_barcodes_to_shopify(sku_filter=None, dry_run=False, odoo_call=odoo, on_progress=None):
+    """One-off catch-up, same shape as set_deny_inventory_policy: pushes
+    Odoo's product barcode onto the matching Shopify variant wherever
+    Shopify's is blank or out of date. Matched by SKU, same as the
+    inventory-quantity sync. Doesn't touch variants where Odoo has no
+    barcode (nothing to push) or where Shopify already matches
+    (nothing to change) -- this only needs to run on demand to catch up
+    new/changed products, not on a schedule."""
+    token = shopify_access_token()
+    shopify_products = fetch_all_shopify_products_slim(token)
+
+    variants_by_sku = {}
+    for p in shopify_products:
+        for v in p.get("variants", []):
+            sku = (v.get("sku") or "").strip()
+            if not sku or (sku_filter and sku not in sku_filter):
+                continue
+            variants_by_sku[sku] = {
+                "id": v.get("id"),
+                "barcode": (v.get("barcode") or "").strip(),
+                "product_title": p.get("title"),
+            }
+
+    if not variants_by_sku:
+        return []
+
+    odoo_templates = odoo_call("product.template", "search_read",
+        [[("default_code", "in", list(variants_by_sku.keys()))]], {"fields": ["id", "default_code", "barcode"]})
+    odoo_barcode_by_sku = {t["default_code"]: (t["barcode"] or "").strip() for t in odoo_templates}
+
+    results = []
+    total = len(variants_by_sku)
+    for done, (sku, variant) in enumerate(variants_by_sku.items(), start=1):
+        if on_progress:
+            on_progress(done, total)
+        odoo_barcode = odoo_barcode_by_sku.get(sku)
+        if odoo_barcode is None:
+            results.append({"sku": sku, "error": "no matching Odoo product by SKU"})
+            continue
+        row = {"sku": sku, "product_title": variant["product_title"],
+               "odoo_barcode": odoo_barcode, "shopify_barcode": variant["barcode"]}
+        if not odoo_barcode:
+            row["skipped"] = "no barcode set in Odoo for this product"
+            results.append(row)
+            continue
+        if odoo_barcode == variant["barcode"]:
+            row["skipped"] = "already matches"
+            results.append(row)
+            continue
+        if dry_run:
+            row["dry_run"] = True
+            results.append(row)
+            continue
+        body = json.dumps({"variant": {"id": variant["id"], "barcode": odoo_barcode}}).encode()
+        req = urllib.request.Request(
+            f"https://{SHOPIFY_STORE_DOMAIN}/admin/api/{SHOPIFY_API_VERSION}/variants/{variant['id']}.json",
+            data=body, method="PUT",
+            headers={"X-Shopify-Access-Token": token, "Content-Type": "application/json"})
+        for attempt in range(2):
+            try:
+                with urllib.request.urlopen(req, timeout=15) as resp:
+                    json.loads(resp.read())
+                row["pushed"] = True
+                break
+            except urllib.error.HTTPError as e:
+                body_text = e.read().decode()[:300]
+                if e.code == 429 and attempt == 0:
+                    time.sleep(2.0)
+                    continue
+                row["error"] = f"Shopify API error: {e.code} {body_text}"
+                break
+        time.sleep(0.55)
+        results.append(row)
+    return results
+
+
+@app.route("/admin/sync-barcodes", methods=["GET"])
+def admin_sync_barcodes():
+    """Pushes Odoo's barcode onto the matching Shopify variant for every
+    SKU where they differ. ?skus=A,B,C restricts to just those SKUs;
+    omit to run the whole catalog. &dry_run=1 reports without pushing."""
+    if not check_dashboard_auth():
+        return Response("Authentication required", 401, {"WWW-Authenticate": 'Basic realm="920D Sync Dashboard"'})
+    if not (SHOPIFY_STORE_DOMAIN and SHOPIFY_CLIENT_ID and SHOPIFY_CLIENT_SECRET):
+        return jsonify({"error": "Shopify API credentials not configured on this server"}), 500
+    sku_filter = None
+    if request.args.get("skus"):
+        sku_filter = {s.strip() for s in request.args["skus"].split(",") if s.strip()}
+    dry_run = request.args.get("dry_run") == "1"
+    try:
+        results = sync_barcodes_to_shopify(sku_filter, dry_run)
+        return jsonify({"dry_run": dry_run, "count": len(results), "results": results})
+    except urllib.error.HTTPError as e:
+        return jsonify({"error": f"Shopify API error: {e.code} {e.read().decode()[:500]}"}), 502
+
+
 def shopify_order_url(shopify_id):
     handle = (SHOPIFY_STORE_DOMAIN or "").replace(".myshopify.com", "")
     return f"https://admin.shopify.com/store/{handle}/orders/{shopify_id}"
