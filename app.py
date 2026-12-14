@@ -1544,6 +1544,25 @@ def admin_sync_barcodes():
         return jsonify({"error": f"Shopify API error: {e.code} {e.read().decode()[:500]}"}), 502
 
 
+@app.route("/admin/shopify-skus", methods=["GET"])
+def admin_shopify_skus():
+    """Plain JSON dump of every active Shopify SKU + title -- used for
+    one-off cross-checks (e.g. against an Amazon listings export) that
+    don't belong as a permanent dashboard feature."""
+    if not check_dashboard_auth():
+        return Response("Authentication required", 401, {"WWW-Authenticate": 'Basic realm="920D Sync Dashboard"'})
+    token = shopify_access_token()
+    shopify_products = fetch_all_shopify_products_slim(token)
+    rows = []
+    for p in shopify_products:
+        for v in p.get("variants", []):
+            sku = (v.get("sku") or "").strip()
+            if not sku:
+                continue
+            rows.append({"sku": sku, "title": p.get("title")})
+    return jsonify({"count": len(rows), "skus": rows})
+
+
 def shopify_order_url(shopify_id):
     handle = (SHOPIFY_STORE_DOMAIN or "").replace(".myshopify.com", "")
     return f"https://admin.shopify.com/store/{handle}/orders/{shopify_id}"
