@@ -1552,14 +1552,31 @@ def admin_shopify_skus():
     if not check_dashboard_auth():
         return Response("Authentication required", 401, {"WWW-Authenticate": 'Basic realm="920D Sync Dashboard"'})
     token = shopify_access_token()
-    shopify_products = fetch_all_shopify_products_slim(token)
+    # Own fetch (not fetch_all_shopify_products_slim) so this one-off can
+    # ask for product_type too -- useful for filtering finished goods vs
+    # raw components, without adding an extra field to the shared slim
+    # fetch every other sync function also calls.
+    url = (f"https://{SHOPIFY_STORE_DOMAIN}/admin/api/{SHOPIFY_API_VERSION}/products.json"
+           f"?limit=250&fields=id,title,product_type,variants")
+    shopify_products = []
+    while url:
+        req = urllib.request.Request(url, headers={"X-Shopify-Access-Token": token})
+        with urllib.request.urlopen(req, timeout=30) as resp:
+            link_header = resp.headers.get("Link", "") or ""
+            data = json.loads(resp.read())
+        shopify_products.extend(data.get("products", []))
+        url = None
+        for part in link_header.split(","):
+            if 'rel="next"' in part:
+                url = part.split(";")[0].strip().strip("<> ")
+
     rows = []
     for p in shopify_products:
         for v in p.get("variants", []):
             sku = (v.get("sku") or "").strip()
             if not sku:
                 continue
-            rows.append({"sku": sku, "title": p.get("title")})
+            rows.append({"sku": sku, "title": p.get("title"), "product_type": p.get("product_type")})
     return jsonify({"count": len(rows), "skus": rows})
 
 
