@@ -2081,6 +2081,15 @@ a:hover { text-decoration: underline; }
 .detail-table .limiting td:first-child { border-left: 3px solid var(--warning); }
 .detail-table .limiting { background: #fff4e4; font-weight: 600; }
 
+.inv-group summary {
+  cursor: pointer; list-style: none; font-size: 15px; font-weight: 600; color: var(--text);
+  padding: 2px 0 6px; display: flex; align-items: center; gap: 4px;
+}
+.inv-group summary::-webkit-details-marker { display: none; }
+.inv-group summary::before { content: "\25BE"; font-size: 11px; color: var(--text-muted); transition: transform .12s; }
+.inv-group:not([open]) summary::before { transform: rotate(-90deg); }
+.inv-group:not([open]) summary { padding-bottom: 0; }
+
 .overview-tiles { display: flex; gap: 14px; flex-wrap: wrap; margin-bottom: 24px; }
 .overview-tile {
   flex: 1; min-width: 190px; background: var(--surface); border: 1px solid var(--border);
@@ -2352,7 +2361,11 @@ def render_inventory_section(snapshot):
     sections = []
     for group_name in group_names:
         group_rows = sorted(groups[group_name], key=sort_key)
-        sections.append(f"""<s-section heading="{group_name} ({len(group_rows)})">
+        group_out = sum(1 for r in group_rows if r.get("available_to_sell") == 0)
+        flag = f' <span class="muted">({group_out} out of stock)</span>' if group_out else ""
+        sections.append(f"""<s-section>
+<details class="inv-group" open>
+<summary>{group_name} <span class="muted">({len(group_rows)})</span>{flag}</summary>
 <div class="table-scroll">
 <s-table>
 <s-table-header-row>
@@ -2363,6 +2376,7 @@ def render_inventory_section(snapshot):
 </s-table-body>
 </s-table>
 </div>
+</details>
 </s-section>""")
 
     # "Needs ordering" = the actual raw components blocking production,
@@ -2888,7 +2902,14 @@ function wireInventoryFilters() {
       rows.forEach(function(row) {
         const matchesSearch = !q || row.dataset.search.includes(q);
         const matchesFilter = !status.value || row.dataset.status === status.value;
-        row.style.display = (matchesSearch && matchesFilter) ? '' : 'none';
+        const show = matchesSearch && matchesFilter;
+        row.style.display = show ? '' : 'none';
+        // A matching row inside a collapsed category would otherwise stay
+        // hidden by its own <details> even though the filter "found" it.
+        if (show && q) {
+          const details = row.closest('details.inv-group');
+          if (details) details.open = true;
+        }
       });
     }
     [search, status].forEach(function(el) { el.addEventListener('input', apply); });
