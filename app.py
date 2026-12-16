@@ -1397,6 +1397,7 @@ def compute_available_to_sell(template_ids, odoo_call=odoo):
                 limiting_comp = {
                     "sku": comp.get("default_code"), "name": comp.get("display_name"),
                     "on_hand": comp["qty_available"], "needed_per_unit": needed,
+                    "odoo_id": l["product_id"][0],
                 }
         result[tmpl_id] = {"available": on_hand + int(min_buildable or 0), "limiting": limiting_comp}
     return result
@@ -1413,7 +1414,7 @@ def product_availability_detail(sku, odoo_call=odoo):
         return None
     t = tmpl[0]
     detail = {
-        "sku": sku, "name": t["name"], "on_hand": t["qty_available"],
+        "sku": sku, "name": t["name"], "on_hand": t["qty_available"], "odoo_id": t["id"],
         "cost": t.get("standard_price"), "price": t.get("list_price"),
         "has_bom": False, "components": [], "buildable_from_components": 0,
         "incoming": [],
@@ -1451,7 +1452,7 @@ def product_availability_detail(sku, odoo_call=odoo):
         row = {
             "sku": comp.get("default_code"), "name": comp.get("display_name"),
             "qty_available": comp["qty_available"], "needed_per_unit": needed,
-            "tracked": comp["is_storable"], "limiting": False,
+            "tracked": comp["is_storable"], "limiting": False, "odoo_id": l["product_id"][0],
         }
         if comp["is_storable"]:
             row["buildable_from_this"] = int(comp["qty_available"] / needed) if needed else 0
@@ -1470,7 +1471,7 @@ def product_availability_detail(sku, odoo_call=odoo):
             remaining = pl["product_qty"] - pl["qty_received"]
             if remaining > 0.001:
                 detail["incoming"].append({
-                    "po": pl["order_id"][1], "qty": remaining,
+                    "po": pl["order_id"][1], "po_id": pl["order_id"][0], "qty": remaining,
                     "date_planned": pl.get("date_planned"),
                 })
         detail["incoming"].sort(key=lambda r: r["date_planned"] or "")
@@ -1484,8 +1485,10 @@ def render_inventory_detail(detail):
     def money(v):
         return f"${v:,.2f}" if v is not None else "-"
 
+    odoo_link = (f'<a href="{odoo_product_url(detail["odoo_id"])}" target="_blank" rel="noopener">Open in Odoo &#8599;</a>'
+                 if detail.get("odoo_id") else "")
     header = f"""<h2 style="margin:0 0 4px">{detail['name']}</h2>
-<p class="muted" style="margin:0 0 16px">{detail['sku']}</p>
+<p class="muted" style="margin:0 0 16px">{detail['sku']}{' &middot; ' + odoo_link if odoo_link else ''}</p>
 <div style="display:flex; gap:16px; margin-bottom:16px">
 <div><div class="muted">On hand</div><div style="font-size:18px;font-weight:650">{int(detail['on_hand'])}</div></div>
 <div><div class="muted">Buildable from components</div><div style="font-size:18px;font-weight:650">{int(detail['buildable_from_components'])}</div></div>
@@ -1503,15 +1506,18 @@ def render_inventory_detail(detail):
             build_cell = f"{c['buildable_from_this']} units ({c['qty_available']} on hand &divide; {c['needed_per_unit']} per unit)"
         else:
             build_cell = '<span class="muted">not stock-tracked, ignored</span>'
+        sku_cell = (f'<a href="{odoo_variant_url(c["odoo_id"])}" target="_blank" rel="noopener">{c["sku"]}</a>'
+                    if c.get("odoo_id") and c["sku"] else (c["sku"] or "-"))
         comp_rows.append(
-            f"<tr{cls}><td>{c['sku'] or '-'}</td><td>{c['name']}</td>"
+            f"<tr{cls}><td>{sku_cell}</td><td>{c['name']}</td>"
             f"<td>{c['qty_available']}</td><td>{c['needed_per_unit']}</td><td>{build_cell}</td></tr>"
         )
 
     incoming_html = ""
     if detail["incoming"]:
         incoming_rows = "".join(
-            f"<tr><td>{i['po']}</td><td>{i['qty']}</td><td>{i['date_planned'] or 'no date set'}</td></tr>"
+            f"<tr><td><a href=\"{odoo_po_url(i['po_id'])}\" target=\"_blank\" rel=\"noopener\">{i['po']}</a></td>"
+            f"<td>{i['qty']}</td><td>{i['date_planned'] or 'no date set'}</td></tr>"
             for i in detail["incoming"]
         )
         incoming_html = f"""<p style="margin:16px 0 4px"><b>Incoming for the limiting component:</b></p>
@@ -1857,6 +1863,17 @@ def shopify_product_url(product_id):
 
 def odoo_product_url(odoo_id):
     return f"{ODOO_URL}/web#model=product.template&view_type=form&id={odoo_id}"
+
+
+def odoo_variant_url(odoo_id):
+    """BOM components are product.product (variant) ids, not product.
+    template ids -- a different model in Odoo's URL, not interchangeable
+    with odoo_product_url above even though both are "a product link"."""
+    return f"{ODOO_URL}/web#model=product.product&view_type=form&id={odoo_id}"
+
+
+def odoo_po_url(odoo_id):
+    return f"{ODOO_URL}/web#model=purchase.order&view_type=form&id={odoo_id}"
 
 
 def audit_sync(days):
@@ -2420,7 +2437,7 @@ def render_inventory_section(snapshot):
             continue
         entry = to_order.setdefault(comp["sku"], {
             "sku": comp["sku"], "name": comp["name"], "on_hand": comp["on_hand"],
-            "needed_per_unit": comp["needed_per_unit"], "blocks": [],
+            "needed_per_unit": comp["needed_per_unit"], "odoo_id": comp.get("odoo_id"), "blocks": [],
         })
         entry["blocks"].append(r.get("sku", ""))
     to_order_rows = sorted(to_order.values(), key=lambda e: (-len(e["blocks"]), e["sku"]))
@@ -2428,6 +2445,8 @@ def render_inventory_section(snapshot):
     def order_row_html(e):
         blocks = e["blocks"]
         blocks_cell = ", ".join(blocks[:4]) + (f" +{len(blocks) - 4} more" if len(blocks) > 4 else "")
+        odoo_cell = (f'<a href="{odoo_variant_url(e["odoo_id"])}" target="_blank" rel="noopener" '
+                     f'onclick="event.stopPropagation()">Odoo &#8599;</a>' if e.get("odoo_id") else "-")
         return (
             f'<s-table-row class="clickable-row" data-sku="{e["sku"]}" data-status="blocking" '
             f'data-search="{(e["sku"] + " " + (e["name"] or "")).lower()}">'
@@ -2435,6 +2454,7 @@ def render_inventory_section(snapshot):
             f'<s-table-cell>{e["name"] or ""}</s-table-cell>'
             f'<s-table-cell class="nowrap">{e["on_hand"]} on hand &divide; {e["needed_per_unit"]} per unit</s-table-cell>'
             f'<s-table-cell>{len(blocks)} SKU(s): {blocks_cell}</s-table-cell>'
+            f'<s-table-cell class="nowrap">{odoo_cell}</s-table-cell>'
             f'</s-table-row>'
         )
 
@@ -2443,7 +2463,7 @@ def render_inventory_section(snapshot):
 <div class="table-scroll">
 <s-table>
 <s-table-header-row>
-<s-table-header>Component SKU</s-table-header><s-table-header>Name</s-table-header><s-table-header>Stock</s-table-header><s-table-header>Blocking</s-table-header>
+<s-table-header>Component SKU</s-table-header><s-table-header>Name</s-table-header><s-table-header>Stock</s-table-header><s-table-header>Blocking</s-table-header><s-table-header>Odoo</s-table-header>
 </s-table-header-row>
 <s-table-body>
 {''.join(order_row_html(e) for e in to_order_rows) if to_order_rows else ''}
