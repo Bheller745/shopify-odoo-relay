@@ -1343,7 +1343,11 @@ def compute_available_to_sell(template_ids, odoo_call=odoo):
     "limiting" names whichever component capped the buildable count
     (None if there's no BOM, or no storable component line at all), so
     callers can roll up "what do I actually need to order" without a
-    second Odoo round-trip per SKU."""
+    second Odoo round-trip per SKU. "limiting" also carries
+    incoming_qty (total not-yet-received quantity on open POs for that
+    component) so "needs ordering" can tell "nothing coming" apart from
+    "already on order, just not here yet" -- one batched PO lookup
+    across every limiting component found, not per-SKU."""
     templates = odoo_call("product.template", "read", [template_ids], {"fields": ["qty_available", "bom_ids"]})
     tmpl_by_id = {t["id"]: t for t in templates}
 
@@ -1400,6 +1404,20 @@ def compute_available_to_sell(template_ids, odoo_call=odoo):
                     "odoo_id": l["product_id"][0],
                 }
         result[tmpl_id] = {"available": on_hand + int(min_buildable or 0), "limiting": limiting_comp}
+
+    limiting_comps = [r["limiting"] for r in result.values() if r["limiting"]]
+    if limiting_comps:
+        variant_ids = list({lc["odoo_id"] for lc in limiting_comps})
+        po_lines = odoo_call("purchase.order.line", "search_read",
+            [[("product_id", "in", variant_ids), ("state", "=", "purchase")]],
+            {"fields": ["product_id", "product_qty", "qty_received"]})
+        incoming_by_variant = {}
+        for pl in po_lines:
+            remaining = pl["product_qty"] - pl["qty_received"]
+            if remaining > 0.001:
+                incoming_by_variant[pl["product_id"][0]] = incoming_by_variant.get(pl["product_id"][0], 0) + remaining
+        for lc in limiting_comps:
+            lc["incoming_qty"] = incoming_by_variant.get(lc["odoo_id"], 0)
     return result
 
 
@@ -2437,22 +2455,30 @@ def render_inventory_section(snapshot):
             continue
         entry = to_order.setdefault(comp["sku"], {
             "sku": comp["sku"], "name": comp["name"], "on_hand": comp["on_hand"],
-            "needed_per_unit": comp["needed_per_unit"], "odoo_id": comp.get("odoo_id"), "blocks": [],
+            "needed_per_unit": comp["needed_per_unit"], "odoo_id": comp.get("odoo_id"),
+            "incoming_qty": comp.get("incoming_qty", 0), "blocks": [],
         })
         entry["blocks"].append(r.get("sku", ""))
-    to_order_rows = sorted(to_order.values(), key=lambda e: (-len(e["blocks"]), e["sku"]))
+    # No open PO yet is the actionable case -- surface those first, then
+    # by how many finished SKUs each one is blocking.
+    to_order_rows = sorted(to_order.values(), key=lambda e: (e["incoming_qty"] > 0, -len(e["blocks"]), e["sku"]))
 
     def order_row_html(e):
         blocks = e["blocks"]
         blocks_cell = ", ".join(blocks[:4]) + (f" +{len(blocks) - 4} more" if len(blocks) > 4 else "")
         odoo_cell = (f'<a href="{odoo_variant_url(e["odoo_id"])}" target="_blank" rel="noopener" '
                      f'onclick="event.stopPropagation()">Odoo &#8599;</a>' if e.get("odoo_id") else "-")
+        if e["incoming_qty"] > 0:
+            po_cell = f'<s-badge tone="success">{e["incoming_qty"]:g} incoming</s-badge>'
+        else:
+            po_cell = '<s-badge tone="critical">No open PO</s-badge>'
         return (
             f'<s-table-row class="clickable-row" data-sku="{e["sku"]}" data-status="blocking" '
             f'data-search="{(e["sku"] + " " + (e["name"] or "")).lower()}">'
             f'<s-table-cell><div class="order-cell" style="border-left-color:#d72c0d"><b class="nowrap">{e["sku"]}</b></div></s-table-cell>'
             f'<s-table-cell>{e["name"] or ""}</s-table-cell>'
             f'<s-table-cell class="nowrap">{e["on_hand"]} on hand &divide; {e["needed_per_unit"]} per unit</s-table-cell>'
+            f'<s-table-cell>{po_cell}</s-table-cell>'
             f'<s-table-cell>{len(blocks)} SKU(s): {blocks_cell}</s-table-cell>'
             f'<s-table-cell class="nowrap">{odoo_cell}</s-table-cell>'
             f'</s-table-row>'
@@ -2463,7 +2489,7 @@ def render_inventory_section(snapshot):
 <div class="table-scroll">
 <s-table>
 <s-table-header-row>
-<s-table-header>Component SKU</s-table-header><s-table-header>Name</s-table-header><s-table-header>Stock</s-table-header><s-table-header>Blocking</s-table-header><s-table-header>Odoo</s-table-header>
+<s-table-header>Component SKU</s-table-header><s-table-header>Name</s-table-header><s-table-header>Stock</s-table-header><s-table-header>On order</s-table-header><s-table-header>Blocking</s-table-header><s-table-header>Odoo</s-table-header>
 </s-table-header-row>
 <s-table-body>
 {''.join(order_row_html(e) for e in to_order_rows) if to_order_rows else ''}
