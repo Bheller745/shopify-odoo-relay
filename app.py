@@ -1939,16 +1939,23 @@ def audit_sync(days):
 
 
 DASHBOARD_CSS = """
-.muted { color: #6d7175; font-size: 12px; }
+:root { color-scheme: dark; }
+.muted { color: #9aa0a8; font-size: 12px; }
 .filter-toolbar { display: flex; gap: 10px; align-items: center; margin-bottom: 16px; flex-wrap: wrap; }
-.filter-toolbar input[type=text], .filter-toolbar select, .filter-toolbar input[type=number] { padding: 7px 10px; border: 1px solid #c9cccf; border-radius: 6px; font-size: 13px; }
+.filter-toolbar input[type=text], .filter-toolbar select, .filter-toolbar input[type=number] {
+  padding: 8px 11px; border: 1px solid #343a42; border-radius: 7px; font-size: 13px;
+  background: #1a1d23; color: #f2f3f5;
+}
+.filter-toolbar input[type=text]::placeholder { color: #70767f; }
 .filter-toolbar input[type=text] { flex: 1; min-width: 180px; }
 .links a { margin-right: 8px; font-size: 12px; }
+a { color: #6ea8ff; }
+a:visited { color: #9c8cff; }
 /* s-table-row renders through Shadow DOM, so page-level CSS can't reach
    into it to tint the row background -- the status color bar is rendered
    as real light-DOM content inside the Order cell instead, which works
    reliably regardless of the row's own internal styling. */
-.order-cell { border-left: 4px solid #ccc; padding-left: 8px; }
+.order-cell { border-left: 4px solid #4a4f58; padding-left: 8px; }
 .nowrap { white-space: nowrap; }
 /* The table can end up wider than the embedded iframe's viewport (long
    issue text, stacked action buttons) -- scope the horizontal scroll to
@@ -1958,26 +1965,26 @@ DASHBOARD_CSS = """
 /* Shopify's real tab style: underline indicator, not solid filled
    buttons -- s-button can't be restyled this way (locked internals), so
    these are plain buttons instead. */
-.tabs { display: flex; gap: 24px; border-bottom: 1px solid #e3e3e3; margin-bottom: 20px; }
+.tabs { display: flex; gap: 24px; border-bottom: 1px solid #2c3038; margin-bottom: 20px; }
 .tab-btn {
   background: none; border: none; padding: 10px 2px; margin-bottom: -1px; cursor: pointer;
-  font-family: inherit; font-size: 14px; font-weight: 500; color: #6d7175;
-  border-bottom: 3px solid transparent;
+  font-family: inherit; font-size: 14px; font-weight: 500; color: #9aa0a8;
+  border-bottom: 3px solid transparent; transition: color .12s, border-color .12s;
 }
-.tab-btn.active { color: #1a1a1a; font-weight: 650; border-bottom-color: #1a1a1a; }
-.tab-btn:hover { color: #1a1a1a; }
+.tab-btn.active { color: #f2f3f5; font-weight: 650; border-bottom-color: #f2f3f5; }
+.tab-btn:hover { color: #f2f3f5; }
 /* Consolidates each row's buttons behind a single "..." trigger instead
    of stacking them inline -- the single biggest thing making the table
    feel like a raw spreadsheet rather than a real Shopify list. */
 .action-menu { position: relative; }
 .action-menu summary { list-style: none; cursor: pointer; width: 28px; height: 28px; border-radius: 6px;
-  border: 1px solid #c9cccf; display: flex; align-items: center; justify-content: center; font-size: 16px; color: #4a4a4a; }
+  border: 1px solid #343a42; display: flex; align-items: center; justify-content: center; font-size: 16px; color: #c4c8ce; }
 .action-menu summary::-webkit-details-marker { display: none; }
-.action-menu summary:hover { background: #f1f1f1; }
-.action-menu[open] summary { background: #e4e5e7; }
+.action-menu summary:hover { background: #22262e; }
+.action-menu[open] summary { background: #2c3038; }
 .action-menu-content {
-  position: absolute; right: 0; top: 32px; z-index: 20; background: #fff; border: 1px solid #e3e3e3;
-  border-radius: 8px; box-shadow: 0 4px 12px rgba(0,0,0,.12); padding: 8px; display: flex;
+  position: absolute; right: 0; top: 32px; z-index: 20; background: #1a1d23; border: 1px solid #343a42;
+  border-radius: 8px; box-shadow: 0 8px 24px rgba(0,0,0,.45); padding: 8px; display: flex;
   flex-direction: column; gap: 6px; min-width: 160px;
 }
 /* s-page defaults to a constrained, form-like reading width -- this is a
@@ -1987,37 +1994,49 @@ DASHBOARD_CSS = """
    be here never actually took effect visually despite being present in
    the markup) -- dropped it for a plain full-width wrapper + real <h1>
    instead, keeping only the inner components (table/badges/buttons) as
-   Polaris elements. */
+   Polaris elements. Polaris web components are closed-shadow-DOM (can't
+   be restyled from here at all) but pick up dark mode themselves from
+   the color-scheme hint above, the same way Shopify Admin's own dark
+   mode works. */
+html, body {
+  background: #0f1115;
+}
 body {
-  margin: 0; padding: 16px 24px; box-sizing: border-box; color: #1a1a1a;
+  margin: 0; padding: 16px 24px; box-sizing: border-box; color: #f2f3f5;
   font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
 }
 .page-wrap { width: 100%; }
-.page-wrap h1 { font-size: 20px; font-weight: 650; margin: 0 0 16px; letter-spacing: -.01em; }
+.page-wrap h1 { font-size: 20px; font-weight: 650; margin: 0 0 16px; letter-spacing: -.01em; color: #f2f3f5; }
 .clickable-row { cursor: pointer; }
-.clickable-row:hover { background: #f6f6f7; }
+.clickable-row:hover { background: #1a1d23; }
 .detail-modal-overlay {
-  position: fixed; inset: 0; background: rgba(0,0,0,.4); z-index: 100;
+  position: fixed; inset: 0; background: rgba(0,0,0,.65); z-index: 100;
   display: flex; align-items: center; justify-content: center;
 }
 .detail-modal {
-  background: #fff; border-radius: 10px; padding: 24px; max-width: 640px; width: 90%;
-  max-height: 85vh; overflow-y: auto; position: relative;
+  background: #1a1d23; border: 1px solid #2c3038; border-radius: 12px; padding: 24px; max-width: 640px; width: 90%;
+  max-height: 85vh; overflow-y: auto; position: relative; box-shadow: 0 16px 48px rgba(0,0,0,.5); color: #f2f3f5;
 }
 .detail-modal-close {
   position: absolute; top: 12px; right: 16px; border: none; background: none;
-  font-size: 22px; cursor: pointer; color: #6d7175; line-height: 1;
+  font-size: 22px; cursor: pointer; color: #9aa0a8; line-height: 1;
 }
-.detail-modal-close:hover { color: #1a1a1a; }
+.detail-modal-close:hover { color: #f2f3f5; }
 .detail-table { width: 100%; border-collapse: collapse; font-size: 13px; margin: 10px 0; }
-.detail-table th, .detail-table td { text-align: left; padding: 6px 8px; border-bottom: 1px solid #ececec; }
-.detail-table .limiting { background: #fff4e4; font-weight: 650; }
+.detail-table th, .detail-table td { text-align: left; padding: 6px 8px; border-bottom: 1px solid #2c3038; }
+.detail-table th { color: #9aa0a8; font-weight: 600; }
+.detail-table .limiting { background: #3a2f16; font-weight: 650; }
 .overview-tiles { display: flex; gap: 12px; flex-wrap: wrap; margin-bottom: 20px; }
 .overview-tile {
-  flex: 1; min-width: 180px; background: #fff; border: 1px solid #e3e3e3; border-left: 4px solid #8a8a8a;
-  border-radius: 8px; padding: 14px 16px; cursor: pointer;
+  flex: 1; min-width: 180px; background: #1a1d23; border: 1px solid #2c3038; border-left: 4px solid #6d7580;
+  border-radius: 10px; padding: 14px 16px; cursor: pointer; transition: border-color .12s, transform .08s;
 }
-.overview-tile:hover { box-shadow: 0 2px 8px rgba(0,0,0,.08); }
+.overview-tile:hover { border-color: #454b54; transform: translateY(-1px); }
+.back-btn {
+  display: inline-flex; align-items: center; gap: 6px; background: none; border: none; cursor: pointer;
+  font-family: inherit; font-size: 13px; font-weight: 500; color: #9aa0a8; padding: 0 0 14px; margin: 0;
+}
+.back-btn:hover { color: #f2f3f5; }
 """
 
 FINANCIAL_BADGE = {
@@ -2484,6 +2503,9 @@ def render_overview_section(days=30):
 
 
 FILTER_JS = """
+function backButtonHtml() {
+  return '<button type="button" class="back-btn" onclick="switchTab(\\'overview\\')">&larr; Back to Overview</button>';
+}
 function wireFilters() {
   const search = document.getElementById('f-search');
   const flag = document.getElementById('f-flag');
@@ -2891,6 +2913,7 @@ def render_dashboard(rows, days):
 </div>
 <div id="overview-content">Loading...</div>
 <div id="orders-content" style="display:none">
+<button type="button" class="back-btn" onclick="switchTab('overview')">&larr; Back to Overview</button>
 {render_table_section(rows, days)}
 </div>
 <div id="products-content" style="display:none">Loading...</div>
@@ -2912,7 +2935,7 @@ async function loadOrders(days) {{
     el.innerHTML = '<s-banner tone="critical"><s-paragraph>Failed to load (' + resp.status + '): ' + await resp.text() + '</s-paragraph></s-banner>';
     return;
   }}
-  el.innerHTML = await resp.text();
+  el.innerHTML = backButtonHtml() + await resp.text();
   wireAll(getAuthHeaders, loadOrders);
 }}
 let productsLoaded = false;
@@ -2924,7 +2947,7 @@ async function loadProducts() {{
     el.innerHTML = '<s-banner tone="critical"><s-paragraph>Failed to load (' + resp.status + '): ' + await resp.text() + '</s-paragraph></s-banner>';
     return;
   }}
-  el.innerHTML = await resp.text();
+  el.innerHTML = backButtonHtml() + await resp.text();
   wireProductFilters();
   productsLoaded = true;
 }}
@@ -2937,7 +2960,7 @@ async function loadInventory() {{
     el.innerHTML = '<s-banner tone="critical"><s-paragraph>Failed to load (' + resp.status + '): ' + await resp.text() + '</s-paragraph></s-banner>';
     return;
   }}
-  el.innerHTML = await resp.text();
+  el.innerHTML = backButtonHtml() + await resp.text();
   wireInventoryFilters();
   inventoryLoaded = true;
 }}
@@ -2950,7 +2973,7 @@ async function loadHistory() {{
     el.innerHTML = '<s-banner tone="critical"><s-paragraph>Failed to load (' + resp.status + '): ' + await resp.text() + '</s-paragraph></s-banner>';
     return;
   }}
-  el.innerHTML = await resp.text();
+  el.innerHTML = backButtonHtml() + await resp.text();
   wireHistoryFilters();
   historyLoaded = true;
 }}
@@ -3477,7 +3500,7 @@ async function loadOrders(days) {{
     el.innerHTML = '<s-banner tone="critical"><s-paragraph>Failed to load (' + resp.status + '): ' + await resp.text() + '</s-paragraph></s-banner>';
     return;
   }}
-  el.innerHTML = await resp.text();
+  el.innerHTML = backButtonHtml() + await resp.text();
   wireAll(getAuthHeaders, loadOrders);
 }}
 async function loadProducts() {{
@@ -3488,7 +3511,7 @@ async function loadProducts() {{
     el.innerHTML = '<s-banner tone="critical"><s-paragraph>Failed to load (' + resp.status + '): ' + await resp.text() + '</s-paragraph></s-banner>';
     return;
   }}
-  el.innerHTML = await resp.text();
+  el.innerHTML = backButtonHtml() + await resp.text();
   wireProductFilters();
   productsLoaded = true;
 }}
@@ -3500,7 +3523,7 @@ async function loadInventory() {{
     el.innerHTML = '<s-banner tone="critical"><s-paragraph>Failed to load (' + resp.status + '): ' + await resp.text() + '</s-paragraph></s-banner>';
     return;
   }}
-  el.innerHTML = await resp.text();
+  el.innerHTML = backButtonHtml() + await resp.text();
   wireInventoryFilters();
   inventoryLoaded = true;
 }}
@@ -3512,7 +3535,7 @@ async function loadHistory() {{
     el.innerHTML = '<s-banner tone="critical"><s-paragraph>Failed to load (' + resp.status + '): ' + await resp.text() + '</s-paragraph></s-banner>';
     return;
   }}
-  el.innerHTML = await resp.text();
+  el.innerHTML = backButtonHtml() + await resp.text();
   wireHistoryFilters();
   historyLoaded = true;
 }}
