@@ -2388,7 +2388,7 @@ def render_inventory_section(snapshot):
             pills.append(pill(f"{group_out} out of stock", "critical"))
         if group_issues:
             pills.append(pill(f"{group_issues} issue(s)", "warning"))
-        sections.append(f"""<details class="inv-group" open>
+        sections.append(f"""<details class="inv-group">
 <summary>
   <span class="inv-group-title"><span class="chevron">&#9662;</span>{group_name}</span>
   <span class="inv-group-stats">{''.join(pills)}</span>
