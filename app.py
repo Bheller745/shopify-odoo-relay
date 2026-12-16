@@ -2422,7 +2422,8 @@ def render_overview_section(days=30):
 
     tiles = (
         tile("Orders need attention", flagged, "critical" if flagged else "success", "orders")
-        + tile("Out of stock", len(out_of_stock_rows), "critical" if out_of_stock_rows else "success", "inventory")
+        + (tile("Out of stock", "no data", "neutral", "inventory") if not inv_updated_at else
+           tile("Out of stock", len(out_of_stock_rows), "critical" if out_of_stock_rows else "success", "inventory"))
         + tile("Catalog issues", catalog_issues, "warning" if catalog_issues else "success", "products")
         + tile("Last sync run", (last_run["status"] if last_run else "never run"),
                "critical" if (last_run and last_run["status"] == "error") else "success", "history")
