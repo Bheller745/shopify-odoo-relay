@@ -102,6 +102,83 @@ def _record_inventory_snapshot(results):
     _latest_inventory_snapshot["results"] = results
 
 
+# Persistent history of inventory syncs, surviving process restarts --
+# unlike _latest_inventory_snapshot above, which is just the latest
+# in-memory result and gets wiped every time Render restarts/redeploys
+# this service. Needs the Starter-plan persistent disk mounted at /data
+# (added 2026-12); on any other host (local dev, a free-tier instance
+# with no disk) the directory won't exist and writes are skipped rather
+# than crashing the sync job over a logging failure.
+HISTORY_DIR = os.environ.get("INVENTORY_HISTORY_DIR", "/data")
+RUNS_LOG_PATH = os.path.join(HISTORY_DIR, "inventory_sync_runs.jsonl")
+SKU_HISTORY_PATH = os.path.join(HISTORY_DIR, "inventory_sku_history.jsonl")
+
+
+def _append_jsonl(path, obj):
+    try:
+        with open(path, "a", encoding="utf-8") as f:
+            f.write(json.dumps(obj) + "\n")
+    except OSError as e:
+        print(f"[history] failed to write {path}: {e}")
+
+
+def _read_jsonl_tail(path, limit):
+    """Last `limit` records, most-recent-first. Files here stay small (one
+    line per run, or one per actual quantity change) so reading the whole
+    file is fine -- no need for seek-from-end tricks."""
+    if not os.path.exists(path):
+        return []
+    records = []
+    try:
+        with open(path, "r", encoding="utf-8") as f:
+            for line in f:
+                line = line.strip()
+                if not line:
+                    continue
+                try:
+                    records.append(json.loads(line))
+                except ValueError:
+                    continue
+    except OSError:
+        return []
+    return list(reversed(records[-limit:]))
+
+
+def _record_run_log(status, progress, error=None):
+    rec = {"ts": time.time(), "status": status, "done": progress.get("done"), "total": progress.get("total")}
+    if error:
+        rec["error"] = error
+    _append_jsonl(RUNS_LOG_PATH, rec)
+
+
+# Last known quantity per SKU, loaded once from SKU_HISTORY_PATH so a
+# fresh process doesn't re-log every SKU as "changed" on its first run
+# after a restart. Only an actual change from this gets appended --
+# logging a full 1,600-row snapshot every run (every 30 min, forever)
+# would turn a few-MB-a-year log into gigabytes for no benefit, since
+# most SKUs don't move between runs.
+_last_known_qty = {}
+_sku_history_loaded = False
+
+
+def _record_sku_quantity_changes(results):
+    global _sku_history_loaded
+    if not _sku_history_loaded:
+        for rec in reversed(_read_jsonl_tail(SKU_HISTORY_PATH, 100000)):
+            _last_known_qty[rec["sku"]] = rec["qty"]
+        _sku_history_loaded = True
+    ts = time.time()
+    for r in results:
+        if "error" in r or "skipped" in r or r.get("available_to_sell") is None:
+            continue
+        sku = r["sku"]
+        qty = int(r["available_to_sell"])
+        if _last_known_qty.get(sku) == qty:
+            continue
+        _append_jsonl(SKU_HISTORY_PATH, {"ts": ts, "sku": sku, "title": r.get("product_title"), "qty": qty})
+        _last_known_qty[sku] = qty
+
+
 def verify_hmac(raw_body: bytes, hmac_header: str) -> bool:
     digest = hmac.new(SHOPIFY_WEBHOOK_SECRET.encode("utf-8"), raw_body, hashlib.sha256).digest()
     computed = base64.b64encode(digest).decode()
@@ -2049,6 +2126,78 @@ def render_inventory_section(snapshot):
 </s-stack>"""
 
 
+def render_history_section():
+    runs = _read_jsonl_tail(RUNS_LOG_PATH, 50)
+    changes = _read_jsonl_tail(SKU_HISTORY_PATH, 200)
+
+    def fmt_ts(ts):
+        return time.strftime("%Y-%m-%d %H:%M", time.localtime(ts)) if ts else "-"
+
+    run_rows = []
+    for r in runs:
+        status = r.get("status")
+        if status == "done":
+            badge = '<s-badge tone="success">Done</s-badge>' if not r.get("error") else '<s-badge tone="warning">Done (with errors)</s-badge>'
+        else:
+            badge = '<s-badge tone="critical">Error</s-badge>'
+        done, total = r.get("done"), r.get("total")
+        progress_cell = f"{done}/{total}" if total else "-"
+        run_rows.append(
+            f'<s-table-row><s-table-cell class="nowrap">{fmt_ts(r.get("ts"))}</s-table-cell>'
+            f'<s-table-cell>{badge}</s-table-cell>'
+            f'<s-table-cell>{progress_cell}</s-table-cell>'
+            f'<s-table-cell>{r.get("error") or "-"}</s-table-cell></s-table-row>'
+        )
+
+    change_rows = []
+    for c in changes:
+        sku = c.get("sku", "")
+        title = c.get("title") or sku
+        change_rows.append(
+            f'<s-table-row data-search="{(sku + " " + title).lower()}">'
+            f'<s-table-cell class="nowrap">{fmt_ts(c.get("ts"))}</s-table-cell>'
+            f'<s-table-cell><b class="nowrap">{sku}</b></s-table-cell>'
+            f'<s-table-cell>{title}</s-table-cell>'
+            f'<s-table-cell class="nowrap">{c.get("qty")}</s-table-cell></s-table-row>'
+        )
+
+    disk_note = "" if os.path.isdir(HISTORY_DIR) else (
+        '<s-banner tone="warning"><s-paragraph>No persistent disk found at '
+        f'{HISTORY_DIR} -- history will not survive a restart until one is attached.</s-paragraph></s-banner>'
+    )
+
+    return f"""<s-stack gap="base">
+{disk_note}
+<s-section heading="Recent sync runs (last {len(runs)})">
+<div class="table-scroll">
+<s-table>
+<s-table-header-row>
+<s-table-header>When</s-table-header><s-table-header>Result</s-table-header><s-table-header>SKUs processed</s-table-header><s-table-header>Error</s-table-header>
+</s-table-header-row>
+<s-table-body>
+{''.join(run_rows) if run_rows else '<s-table-row><s-table-cell colspan="4">No runs logged yet.</s-table-cell></s-table-row>'}
+</s-table-body>
+</s-table>
+</div>
+</s-section>
+<s-section heading="Recent stock changes (last {len(changes)})">
+<div class="filter-toolbar">
+  <input type="text" id="h-search" placeholder="Search SKU or product title...">
+</div>
+<div class="table-scroll">
+<s-table>
+<s-table-header-row>
+<s-table-header>When</s-table-header><s-table-header>SKU</s-table-header><s-table-header>Product</s-table-header><s-table-header>New qty</s-table-header>
+</s-table-header-row>
+<s-table-body id="history-table-body">
+{''.join(change_rows) if change_rows else '<s-table-row><s-table-cell colspan="4">No quantity changes logged yet.</s-table-cell></s-table-row>'}
+</s-table-body>
+</s-table>
+</div>
+</s-section>
+</s-stack>"""
+
+
 FILTER_JS = """
 function wireFilters() {
   const search = document.getElementById('f-search');
@@ -2316,6 +2465,17 @@ function wireInventoryFilters() {
   [search, status].forEach(function(el) { el.addEventListener('input', apply); });
 }
 
+function wireHistoryFilters() {
+  const search = document.getElementById('h-search');
+  if (!search) return;
+  search.addEventListener('input', function() {
+    const q = search.value.toLowerCase();
+    document.querySelectorAll('#history-table-body s-table-row').forEach(function(row) {
+      row.style.display = (!q || row.dataset.search.includes(q)) ? '' : 'none';
+    });
+  });
+}
+
 function showProductActionError(sku, message) {
   console.error('Fix failed for', sku, message);
   const container = document.querySelector('.action-cell[data-sku="' + sku + '"]');
@@ -2406,12 +2566,14 @@ def render_dashboard(rows, days):
   <button class="tab-btn active" id="tab-orders-btn">Orders</button>
   <button class="tab-btn" id="tab-products-btn">Products</button>
   <button class="tab-btn" id="tab-inventory-btn">Inventory</button>
+  <button class="tab-btn" id="tab-history-btn">History</button>
 </div>
 <div id="orders-content">
 {render_table_section(rows, days)}
 </div>
 <div id="products-content" style="display:none">Loading...</div>
 <div id="inventory-content" style="display:none">Loading...</div>
+<div id="history-content" style="display:none">Loading...</div>
 </div>
 <script>{FILTER_JS}
 const ODOO_BASE_URL = {json.dumps(ODOO_URL)};
@@ -2455,19 +2617,36 @@ async function loadInventory() {{
   wireInventoryFilters();
   inventoryLoaded = true;
 }}
+let historyLoaded = false;
+async function loadHistory() {{
+  const el = document.getElementById('history-content');
+  el.innerHTML = 'Loading...';
+  const resp = await fetch('/dashboard/history-data', {{ headers: await getAuthHeaders() }});
+  if (!resp.ok) {{
+    el.innerHTML = '<s-banner tone="critical"><s-paragraph>Failed to load (' + resp.status + '): ' + await resp.text() + '</s-paragraph></s-banner>';
+    return;
+  }}
+  el.innerHTML = await resp.text();
+  wireHistoryFilters();
+  historyLoaded = true;
+}}
 function switchTab(tab) {{
   document.getElementById('orders-content').style.display = (tab === 'orders') ? '' : 'none';
   document.getElementById('products-content').style.display = (tab === 'products') ? '' : 'none';
   document.getElementById('inventory-content').style.display = (tab === 'inventory') ? '' : 'none';
+  document.getElementById('history-content').style.display = (tab === 'history') ? '' : 'none';
   document.getElementById('tab-orders-btn').classList.toggle('active', tab === 'orders');
   document.getElementById('tab-products-btn').classList.toggle('active', tab === 'products');
   document.getElementById('tab-inventory-btn').classList.toggle('active', tab === 'inventory');
+  document.getElementById('tab-history-btn').classList.toggle('active', tab === 'history');
   if (tab === 'products' && !productsLoaded) loadProducts();
   if (tab === 'inventory' && !inventoryLoaded) loadInventory();
+  if (tab === 'history' && !historyLoaded) loadHistory();
 }}
 document.getElementById('tab-orders-btn').addEventListener('click', function() {{ switchTab('orders'); }});
 document.getElementById('tab-products-btn').addEventListener('click', function() {{ switchTab('products'); }});
 document.getElementById('tab-inventory-btn').addEventListener('click', function() {{ switchTab('inventory'); }});
+document.getElementById('tab-history-btn').addEventListener('click', function() {{ switchTab('history'); }});
 wireAll(getAuthHeaders, loadOrders);
 </script>
 </body></html>"""
@@ -2712,9 +2891,14 @@ def _run_inventory_sync_job(job_id, sku_filter, dry_run):
         job["results"] = results
         if sku_filter is None and not dry_run:
             _record_inventory_snapshot(results)
+            _record_sku_quantity_changes(results)
+            errored = sum(1 for r in results if "error" in r)
+            _record_run_log("done", job["progress"], error=f"{errored} SKU errors" if errored else None)
     except Exception as e:
         job["status"] = "error"
         job["error"] = str(e)[:1000]
+        if sku_filter is None and not dry_run:
+            _record_run_log("error", job["progress"], error=str(e)[:500])
     job["finished_at"] = time.time()
 
 
@@ -2833,6 +3017,13 @@ def dashboard_inventory_data():
     return Response(render_inventory_section(_latest_inventory_snapshot), mimetype="text/html")
 
 
+@app.route("/dashboard/history-data", methods=["GET"])
+def dashboard_history_data():
+    if not check_dashboard_auth():
+        return Response("Authentication required", 401, {"WWW-Authenticate": 'Basic realm="920D Sync Dashboard"'})
+    return Response(render_history_section(), mimetype="text/html")
+
+
 def _b64url_decode(s):
     return base64.urlsafe_b64decode(s + "=" * (-len(s) % 4))
 
@@ -2891,16 +3082,19 @@ def embedded_app():
   <button class="tab-btn active" id="tab-orders-btn">Orders</button>
   <button class="tab-btn" id="tab-products-btn">Products</button>
   <button class="tab-btn" id="tab-inventory-btn">Inventory</button>
+  <button class="tab-btn" id="tab-history-btn">History</button>
 </div>
 <div id="orders-content">Loading...</div>
 <div id="products-content" style="display:none">Loading...</div>
 <div id="inventory-content" style="display:none">Loading...</div>
+<div id="history-content" style="display:none">Loading...</div>
 </div>
 <script>{FILTER_JS}
 const ODOO_BASE_URL = {json.dumps(ODOO_URL)};
 let currentDays = 60;
 let productsLoaded = false;
 let inventoryLoaded = false;
+let historyLoaded = false;
 async function getAuthHeaders() {{
   const token = await shopify.idToken();
   return {{ 'Authorization': 'Bearer ' + token }};
@@ -2941,22 +3135,39 @@ async function loadInventory() {{
   wireInventoryFilters();
   inventoryLoaded = true;
 }}
+async function loadHistory() {{
+  const el = document.getElementById('history-content');
+  el.innerHTML = 'Loading...';
+  const resp = await fetch('/app/history-data', {{ headers: await getAuthHeaders() }});
+  if (!resp.ok) {{
+    el.innerHTML = '<s-banner tone="critical"><s-paragraph>Failed to load (' + resp.status + '): ' + await resp.text() + '</s-paragraph></s-banner>';
+    return;
+  }}
+  el.innerHTML = await resp.text();
+  wireHistoryFilters();
+  historyLoaded = true;
+}}
 function switchTab(tab) {{
   const ordersBtn = document.getElementById('tab-orders-btn');
   const productsBtn = document.getElementById('tab-products-btn');
   const inventoryBtn = document.getElementById('tab-inventory-btn');
+  const historyBtn = document.getElementById('tab-history-btn');
   document.getElementById('orders-content').style.display = (tab === 'orders') ? '' : 'none';
   document.getElementById('products-content').style.display = (tab === 'products') ? '' : 'none';
   document.getElementById('inventory-content').style.display = (tab === 'inventory') ? '' : 'none';
+  document.getElementById('history-content').style.display = (tab === 'history') ? '' : 'none';
   ordersBtn.classList.toggle('active', tab === 'orders');
   productsBtn.classList.toggle('active', tab === 'products');
   inventoryBtn.classList.toggle('active', tab === 'inventory');
+  historyBtn.classList.toggle('active', tab === 'history');
   if (tab === 'products' && !productsLoaded) loadProducts();
   if (tab === 'inventory' && !inventoryLoaded) loadInventory();
+  if (tab === 'history' && !historyLoaded) loadHistory();
 }}
 document.getElementById('tab-orders-btn').addEventListener('click', function() {{ switchTab('orders'); }});
 document.getElementById('tab-products-btn').addEventListener('click', function() {{ switchTab('products'); }});
 document.getElementById('tab-inventory-btn').addEventListener('click', function() {{ switchTab('inventory'); }});
+document.getElementById('tab-history-btn').addEventListener('click', function() {{ switchTab('history'); }});
 loadOrders();
 </script>
 </body></html>"""
@@ -3008,6 +3219,14 @@ def app_inventory_data():
     if not check_session_token_auth():
         return Response("Invalid session token", 401, {"X-Shopify-Retry-Invalid-Session-Request": "1"})
     return Response(render_inventory_section(_latest_inventory_snapshot), mimetype="text/html")
+
+
+@app.route("/app/history-data", methods=["GET"])
+def app_history_data():
+    """Embedded-app equivalent of /dashboard/history-data."""
+    if not check_session_token_auth():
+        return Response("Invalid session token", 401, {"X-Shopify-Retry-Invalid-Session-Request": "1"})
+    return Response(render_history_section(), mimetype="text/html")
 
 
 @app.route("/healthz", methods=["GET"])
