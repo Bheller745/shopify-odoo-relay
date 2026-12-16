@@ -1394,12 +1394,12 @@ def product_availability_detail(sku, odoo_call=odoo):
         detail["available_to_sell"] = t["qty_available"]
         return detail
 
-    boms = odoo_call("mrp.bom", "read", t["bom_ids"], {"fields": ["bom_line_ids"]})
+    boms = odoo_call("mrp.bom", "read", [t["bom_ids"]], {"fields": ["bom_line_ids"]})
     bom = boms[-1]  # last one wins, same tie-break compute_available_to_sell uses
     detail["has_bom"] = True
-    lines = odoo_call("mrp.bom.line", "read", bom["bom_line_ids"], {"fields": ["product_id", "product_qty"]})
+    lines = odoo_call("mrp.bom.line", "read", [bom["bom_line_ids"]], {"fields": ["product_id", "product_qty"]})
     component_ids = [l["product_id"][0] for l in lines]
-    comps = odoo_call("product.product", "read", component_ids,
+    comps = odoo_call("product.product", "read", [component_ids],
         {"fields": ["default_code", "display_name", "qty_available", "is_storable"]}) if component_ids else []
     comp_by_id = {c["id"]: c for c in comps}
 
@@ -1998,6 +1998,12 @@ body {
 .detail-table { width: 100%; border-collapse: collapse; font-size: 13px; margin: 10px 0; }
 .detail-table th, .detail-table td { text-align: left; padding: 6px 8px; border-bottom: 1px solid #ececec; }
 .detail-table .limiting { background: #fff4e4; font-weight: 650; }
+.overview-tiles { display: flex; gap: 12px; flex-wrap: wrap; margin-bottom: 20px; }
+.overview-tile {
+  flex: 1; min-width: 180px; background: #fff; border: 1px solid #e3e3e3; border-left: 4px solid #8a8a8a;
+  border-radius: 8px; padding: 14px 16px; cursor: pointer;
+}
+.overview-tile:hover { box-shadow: 0 2px 8px rgba(0,0,0,.08); }
 """
 
 FINANCIAL_BADGE = {
@@ -2285,13 +2291,27 @@ def render_inventory_section(snapshot):
   <select id="i-status"><option value="">All products</option><option value="out">Out of stock</option><option value="in">In stock</option><option value="error">Error</option><option value="untracked">Not tracked</option></select>
 </div>
 {''.join(sections) if sections else '<s-section><s-paragraph>No sync has run yet -- check back in a few minutes.</s-paragraph></s-section>'}
-<div id="inventory-detail-modal" class="detail-modal-overlay" style="display:none">
+</s-stack>"""
+
+
+# Shared across tabs (Inventory and Overview both open SKU detail), so
+# this lives once in the page shell rather than inside a lazily-loaded
+# tab's content -- otherwise clicking an Overview row before the
+# Inventory tab has ever loaded would find no modal in the DOM yet.
+INVENTORY_DETAIL_MODAL_HTML = """<div id="inventory-detail-modal" class="detail-modal-overlay" style="display:none">
   <div class="detail-modal">
     <button type="button" class="detail-modal-close" id="inventory-detail-close">&times;</button>
     <div id="inventory-detail-body">Loading...</div>
   </div>
 </div>
-</s-stack>"""
+<script>
+(function() {
+  var closeBtn = document.getElementById('inventory-detail-close');
+  var overlay = document.getElementById('inventory-detail-modal');
+  closeBtn.addEventListener('click', function() { overlay.style.display = 'none'; });
+  overlay.addEventListener('click', function(e) { if (e.target === overlay) overlay.style.display = 'none'; });
+})();
+</script>"""
 
 
 def render_history_section():
@@ -2362,6 +2382,88 @@ def render_history_section():
 </s-table-body>
 </s-table>
 </div>
+</s-section>
+</s-stack>"""
+
+
+def render_overview_section(days=30):
+    """Landing tab: one scannable page pulling the headline number from
+    each other tab, plus a concrete, clickable list of what actually
+    needs attention right now (out-of-stock SKUs reuse the same detail
+    modal the Inventory tab uses) -- rather than making someone click
+    through four tabs just to see if anything's wrong."""
+    order_rows = audit_sync(days)
+    flagged = sum(1 for r in order_rows if r["issues"] and not r["dismissed"])
+    dismissed = sum(1 for r in order_rows if r["dismissed"])
+    clean = len(order_rows) - flagged - dismissed
+
+    inv_results = _latest_inventory_snapshot["results"]
+    inv_updated_at = _latest_inventory_snapshot["updated_at"]
+    out_of_stock_rows = sorted(
+        (r for r in inv_results if r.get("available_to_sell") == 0 and "error" not in r and "skipped" not in r),
+        key=lambda r: r.get("sku", "")
+    )
+    in_stock = sum(1 for r in inv_results if (r.get("available_to_sell") or 0) > 0)
+    inv_errors = sum(1 for r in inv_results if "error" in r)
+    inv_age = f"{int((time.time() - inv_updated_at) / 60)} min ago" if inv_updated_at else "never run yet"
+
+    last_runs = _read_jsonl_tail(RUNS_LOG_PATH, 1)
+    last_run = last_runs[0] if last_runs else None
+
+    product_rows = audit_products()
+    missing_from_odoo = sum(1 for r in product_rows if r["odoo_id"] is None)
+    missing_bom = sum(1 for r in product_rows if r["missing_bom"])
+    catalog_issues = missing_from_odoo + missing_bom
+
+    def tile(label, value, tone, tab):
+        color = {"critical": "#d72c0d", "warning": "#8a6116", "success": "#008060", "neutral": "#6d7175"}[tone]
+        return (f'<div class="overview-tile" data-jump-tab="{tab}" style="border-left-color:{color}">'
+                f'<div class="muted">{label}</div><div style="font-size:26px;font-weight:700">{value}</div></div>')
+
+    tiles = (
+        tile("Orders need attention", flagged, "critical" if flagged else "success", "orders")
+        + tile("Out of stock", len(out_of_stock_rows), "critical" if out_of_stock_rows else "success", "inventory")
+        + tile("Catalog issues", catalog_issues, "warning" if catalog_issues else "success", "products")
+        + tile("Last sync run", (last_run["status"] if last_run else "never run"),
+               "critical" if (last_run and last_run["status"] == "error") else "success", "history")
+    )
+
+    attention_rows = []
+    for r in out_of_stock_rows[:15]:
+        sku = r.get("sku", "")
+        title = r.get("product_title") or sku
+        attention_rows.append(
+            f'<s-table-row class="clickable-row" data-sku="{sku}">'
+            f'<s-table-cell><b class="nowrap">{sku}</b></s-table-cell>'
+            f'<s-table-cell>{title}</s-table-cell>'
+            f'<s-table-cell><s-badge tone="critical">Out of stock</s-badge></s-table-cell>'
+            f'</s-table-row>'
+        )
+    more_note = (f'<p class="muted">+{len(out_of_stock_rows) - 15} more -- see the Inventory tab for the full list.</p>'
+                 if len(out_of_stock_rows) > 15 else "")
+
+    last_run_detail = ""
+    if last_run:
+        last_run_detail = f" ({last_run['error']})" if last_run.get("error") else ""
+
+    return f"""<s-stack gap="base">
+<div class="overview-tiles">{tiles}</div>
+<s-section heading="Needs attention: out of stock ({len(out_of_stock_rows)})">
+<div class="table-scroll">
+<s-table>
+<s-table-header-row><s-table-header>SKU</s-table-header><s-table-header>Product</s-table-header><s-table-header>Status</s-table-header></s-table-header-row>
+<s-table-body>
+{''.join(attention_rows) if attention_rows else '<s-table-row><s-table-cell colspan="3">Nothing out of stock right now.</s-table-cell></s-table-row>'}
+</s-table-body>
+</s-table>
+</div>
+{more_note}
+</s-section>
+<s-section heading="At a glance">
+<s-paragraph>Orders (last {days}d): {flagged} flagged, {dismissed} dismissed, {clean} clean.</s-paragraph>
+<s-paragraph>Inventory: {in_stock} in stock, {len(out_of_stock_rows)} out of stock, {inv_errors} errors. Last synced {inv_age}.</s-paragraph>
+<s-paragraph>Catalog: {missing_from_odoo} Shopify SKU(s) missing from Odoo, {missing_bom} manufactured item(s) with no BOM.</s-paragraph>
+<s-paragraph>Last inventory sync run: {last_run['status'] if last_run else 'never run'}{last_run_detail}.</s-paragraph>
 </s-section>
 </s-stack>"""
 
@@ -2654,16 +2756,18 @@ async function showInventoryDetail(sku) {
   }
 }
 
-function wireInventoryRowClicks() {
-  document.querySelectorAll('#inventory-content s-table-row[data-sku]').forEach(function(row) {
+function wireSkuRowClicks(containerId) {
+  document.querySelectorAll('#' + containerId + ' s-table-row[data-sku]').forEach(function(row) {
     row.addEventListener('click', function() { showInventoryDetail(row.dataset.sku); });
   });
-  const closeBtn = document.getElementById('inventory-detail-close');
-  const overlay = document.getElementById('inventory-detail-modal');
-  if (closeBtn && overlay) {
-    closeBtn.addEventListener('click', function() { overlay.style.display = 'none'; });
-    overlay.addEventListener('click', function(e) { if (e.target === overlay) overlay.style.display = 'none'; });
-  }
+}
+function wireInventoryRowClicks() { wireSkuRowClicks('inventory-content'); }
+
+function wireOverviewTiles() {
+  wireSkuRowClicks('overview-content');
+  document.querySelectorAll('#overview-content .overview-tile[data-jump-tab]').forEach(function(tile) {
+    tile.addEventListener('click', function() { switchTab(tile.dataset.jumpTab); });
+  });
 }
 
 function wireHistoryFilters() {
@@ -2764,17 +2868,20 @@ def render_dashboard(rows, days):
 <div class="page-wrap">
 <h1>920D Shopify &harr; Odoo Sync Status</h1>
 <div class="tabs">
-  <button class="tab-btn active" id="tab-orders-btn">Orders</button>
+  <button class="tab-btn active" id="tab-overview-btn">Overview</button>
+  <button class="tab-btn" id="tab-orders-btn">Orders</button>
   <button class="tab-btn" id="tab-products-btn">Products</button>
   <button class="tab-btn" id="tab-inventory-btn">Inventory</button>
   <button class="tab-btn" id="tab-history-btn">History</button>
 </div>
-<div id="orders-content">
+<div id="overview-content">Loading...</div>
+<div id="orders-content" style="display:none">
 {render_table_section(rows, days)}
 </div>
 <div id="products-content" style="display:none">Loading...</div>
 <div id="inventory-content" style="display:none">Loading...</div>
 <div id="history-content" style="display:none">Loading...</div>
+{INVENTORY_DETAIL_MODAL_HTML}
 </div>
 <script>{FILTER_JS}
 window.__dashBase = 'dashboard';
@@ -2832,23 +2939,41 @@ async function loadHistory() {{
   wireHistoryFilters();
   historyLoaded = true;
 }}
+let overviewLoaded = false;
+async function loadOverview() {{
+  const el = document.getElementById('overview-content');
+  el.innerHTML = 'Loading...';
+  const resp = await fetch('/dashboard/overview-data', {{ headers: await getAuthHeaders() }});
+  if (!resp.ok) {{
+    el.innerHTML = '<s-banner tone="critical"><s-paragraph>Failed to load (' + resp.status + '): ' + await resp.text() + '</s-paragraph></s-banner>';
+    return;
+  }}
+  el.innerHTML = await resp.text();
+  wireOverviewTiles();
+  overviewLoaded = true;
+}}
 function switchTab(tab) {{
+  document.getElementById('overview-content').style.display = (tab === 'overview') ? '' : 'none';
   document.getElementById('orders-content').style.display = (tab === 'orders') ? '' : 'none';
   document.getElementById('products-content').style.display = (tab === 'products') ? '' : 'none';
   document.getElementById('inventory-content').style.display = (tab === 'inventory') ? '' : 'none';
   document.getElementById('history-content').style.display = (tab === 'history') ? '' : 'none';
+  document.getElementById('tab-overview-btn').classList.toggle('active', tab === 'overview');
   document.getElementById('tab-orders-btn').classList.toggle('active', tab === 'orders');
   document.getElementById('tab-products-btn').classList.toggle('active', tab === 'products');
   document.getElementById('tab-inventory-btn').classList.toggle('active', tab === 'inventory');
   document.getElementById('tab-history-btn').classList.toggle('active', tab === 'history');
+  if (tab === 'overview' && !overviewLoaded) loadOverview();
   if (tab === 'products' && !productsLoaded) loadProducts();
   if (tab === 'inventory' && !inventoryLoaded) loadInventory();
   if (tab === 'history' && !historyLoaded) loadHistory();
 }}
+document.getElementById('tab-overview-btn').addEventListener('click', function() {{ switchTab('overview'); }});
 document.getElementById('tab-orders-btn').addEventListener('click', function() {{ switchTab('orders'); }});
 document.getElementById('tab-products-btn').addEventListener('click', function() {{ switchTab('products'); }});
 document.getElementById('tab-inventory-btn').addEventListener('click', function() {{ switchTab('inventory'); }});
 document.getElementById('tab-history-btn').addEventListener('click', function() {{ switchTab('history'); }});
+loadOverview();
 wireAll(getAuthHeaders, loadOrders);
 </script>
 </body></html>"""
@@ -3237,6 +3362,17 @@ def dashboard_inventory_detail():
     return Response(render_inventory_detail(detail), mimetype="text/html")
 
 
+@app.route("/dashboard/overview-data", methods=["GET"])
+def dashboard_overview_data():
+    if not check_dashboard_auth():
+        return Response("Authentication required", 401, {"WWW-Authenticate": 'Basic realm="920D Sync Dashboard"'})
+    try:
+        html = render_overview_section()
+    except urllib.error.HTTPError as e:
+        return jsonify({"error": f"Shopify API error: {e.code} {e.read().decode()[:500]}"}), 502
+    return Response(html, mimetype="text/html")
+
+
 def _b64url_decode(s):
     return base64.urlsafe_b64decode(s + "=" * (-len(s) % 4))
 
@@ -3292,15 +3428,18 @@ def embedded_app():
 <div class="page-wrap">
 <h1>920D Shopify &harr; Odoo Sync Status</h1>
 <div class="tabs">
-  <button class="tab-btn active" id="tab-orders-btn">Orders</button>
+  <button class="tab-btn active" id="tab-overview-btn">Overview</button>
+  <button class="tab-btn" id="tab-orders-btn">Orders</button>
   <button class="tab-btn" id="tab-products-btn">Products</button>
   <button class="tab-btn" id="tab-inventory-btn">Inventory</button>
   <button class="tab-btn" id="tab-history-btn">History</button>
 </div>
-<div id="orders-content">Loading...</div>
+<div id="overview-content">Loading...</div>
+<div id="orders-content" style="display:none">Loading...</div>
 <div id="products-content" style="display:none">Loading...</div>
 <div id="inventory-content" style="display:none">Loading...</div>
 <div id="history-content" style="display:none">Loading...</div>
+{INVENTORY_DETAIL_MODAL_HTML}
 </div>
 <script>{FILTER_JS}
 window.__dashBase = 'app';
@@ -3309,6 +3448,7 @@ let currentDays = 60;
 let productsLoaded = false;
 let inventoryLoaded = false;
 let historyLoaded = false;
+let overviewLoaded = false;
 async function getAuthHeaders() {{
   const token = await shopify.idToken();
   return {{ 'Authorization': 'Bearer ' + token }};
@@ -3361,28 +3501,45 @@ async function loadHistory() {{
   wireHistoryFilters();
   historyLoaded = true;
 }}
+async function loadOverview() {{
+  const el = document.getElementById('overview-content');
+  el.innerHTML = 'Loading...';
+  const resp = await fetch('/app/overview-data', {{ headers: await getAuthHeaders() }});
+  if (!resp.ok) {{
+    el.innerHTML = '<s-banner tone="critical"><s-paragraph>Failed to load (' + resp.status + '): ' + await resp.text() + '</s-paragraph></s-banner>';
+    return;
+  }}
+  el.innerHTML = await resp.text();
+  wireOverviewTiles();
+  overviewLoaded = true;
+}}
 function switchTab(tab) {{
+  const overviewBtn = document.getElementById('tab-overview-btn');
   const ordersBtn = document.getElementById('tab-orders-btn');
   const productsBtn = document.getElementById('tab-products-btn');
   const inventoryBtn = document.getElementById('tab-inventory-btn');
   const historyBtn = document.getElementById('tab-history-btn');
+  document.getElementById('overview-content').style.display = (tab === 'overview') ? '' : 'none';
   document.getElementById('orders-content').style.display = (tab === 'orders') ? '' : 'none';
   document.getElementById('products-content').style.display = (tab === 'products') ? '' : 'none';
   document.getElementById('inventory-content').style.display = (tab === 'inventory') ? '' : 'none';
   document.getElementById('history-content').style.display = (tab === 'history') ? '' : 'none';
+  overviewBtn.classList.toggle('active', tab === 'overview');
   ordersBtn.classList.toggle('active', tab === 'orders');
   productsBtn.classList.toggle('active', tab === 'products');
   inventoryBtn.classList.toggle('active', tab === 'inventory');
   historyBtn.classList.toggle('active', tab === 'history');
+  if (tab === 'orders') loadOrders();
   if (tab === 'products' && !productsLoaded) loadProducts();
   if (tab === 'inventory' && !inventoryLoaded) loadInventory();
   if (tab === 'history' && !historyLoaded) loadHistory();
 }}
+document.getElementById('tab-overview-btn').addEventListener('click', function() {{ switchTab('overview'); }});
 document.getElementById('tab-orders-btn').addEventListener('click', function() {{ switchTab('orders'); }});
 document.getElementById('tab-products-btn').addEventListener('click', function() {{ switchTab('products'); }});
 document.getElementById('tab-inventory-btn').addEventListener('click', function() {{ switchTab('inventory'); }});
 document.getElementById('tab-history-btn').addEventListener('click', function() {{ switchTab('history'); }});
-loadOrders();
+loadOverview();
 </script>
 </body></html>"""
     resp = Response(html, mimetype="text/html")
@@ -3453,6 +3610,18 @@ def app_inventory_detail():
         return Response("sku is required", 400)
     detail = product_availability_detail(sku)
     return Response(render_inventory_detail(detail), mimetype="text/html")
+
+
+@app.route("/app/overview-data", methods=["GET"])
+def app_overview_data():
+    """Embedded-app equivalent of /dashboard/overview-data."""
+    if not check_session_token_auth():
+        return Response("Invalid session token", 401, {"X-Shopify-Retry-Invalid-Session-Request": "1"})
+    try:
+        html = render_overview_section()
+    except urllib.error.HTTPError as e:
+        return jsonify({"error": f"Shopify API error: {e.code} {e.read().decode()[:500]}"}), 502
+    return Response(html, mimetype="text/html")
 
 
 @app.route("/healthz", methods=["GET"])
