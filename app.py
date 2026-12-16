@@ -1939,54 +1939,92 @@ def audit_sync(days):
 
 
 DASHBOARD_CSS = """
-:root { color-scheme: dark; }
-.muted { color: #9aa0a8; font-size: 12px; }
+/* ---- Dark shell, matched to Shopify Admin's current dark theme ----
+   Polaris web components (s-table, s-section, s-badge, s-button, ...)
+   are closed-shadow-DOM: this page's CSS cannot reach their internals
+   at all, confirmed repeatedly (the row-tint and s-page-width attempts
+   below). They render as light/white cards regardless of what this
+   page does. Fighting that (e.g. a blanket dark `color` on <body>,
+   which this used to have) just made text unreadable where it
+   inherited into those white cards -- so instead this embraces it:
+   a dark app shell (tabs, tiles, modal, filter bar) around light
+   Polaris content cards, which is the same light-card-on-tinted-chrome
+   structure Shopify Admin itself uses. Nothing here sets a page-wide
+   text color for exactly that reason. */
+:root {
+  --bg: #121212; --surface: #1c1c1e; --surface-hover: #242426; --surface-active: #2a2a2d;
+  --border: #303032; --border-strong: #3d3d40;
+  --text: #e8e8ea; --text-muted: #94949a; --text-faint: #6b6b70;
+  --accent: #6ea8fe; --success: #3dd598; --critical: #ff6166; --warning: #ffb83d;
+  --radius-sm: 6px; --radius-md: 10px; --radius-lg: 14px;
+}
+html, body { background: var(--bg); }
+body {
+  margin: 0; padding: 20px 28px 40px; box-sizing: border-box;
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+  -webkit-font-smoothing: antialiased;
+}
+.muted { color: var(--text-muted); font-size: 12px; }
+.page-wrap { width: 100%; max-width: 1240px; margin: 0 auto; }
+.page-wrap h1 { font-size: 21px; font-weight: 600; margin: 0 0 20px; letter-spacing: -.015em; color: var(--text); }
+.nowrap { white-space: nowrap; }
+.links a { margin-right: 8px; font-size: 12px; }
+a { color: var(--accent); text-decoration: none; }
+a:hover { text-decoration: underline; }
+
 .filter-toolbar { display: flex; gap: 10px; align-items: center; margin-bottom: 16px; flex-wrap: wrap; }
 .filter-toolbar input[type=text], .filter-toolbar select, .filter-toolbar input[type=number] {
-  padding: 8px 11px; border: 1px solid #343a42; border-radius: 7px; font-size: 13px;
-  background: #1a1d23; color: #f2f3f5;
+  padding: 8px 12px; border: 1px solid var(--border); border-radius: var(--radius-sm); font-size: 13px;
+  background: var(--surface); color: var(--text); font-family: inherit;
 }
-.filter-toolbar input[type=text]::placeholder { color: #70767f; }
+.filter-toolbar input[type=text]::placeholder { color: var(--text-faint); }
 .filter-toolbar input[type=text] { flex: 1; min-width: 180px; }
-.links a { margin-right: 8px; font-size: 12px; }
-a { color: #6ea8ff; }
-a:visited { color: #9c8cff; }
-/* s-table-row renders through Shadow DOM, so page-level CSS can't reach
-   into it to tint the row background -- the status color bar is rendered
-   as real light-DOM content inside the Order cell instead, which works
-   reliably regardless of the row's own internal styling. */
-.order-cell { border-left: 4px solid #4a4f58; padding-left: 8px; }
-.nowrap { white-space: nowrap; }
-/* The table can end up wider than the embedded iframe's viewport (long
-   issue text, stacked action buttons) -- scope the horizontal scroll to
-   just the table instead of letting content silently clip off-screen
-   with no way to reach it. */
-.table-scroll { overflow-x: auto; width: 100%; }
-/* Shopify's real tab style: underline indicator, not solid filled
-   buttons -- s-button can't be restyled this way (locked internals), so
-   these are plain buttons instead. */
-.tabs { display: flex; gap: 24px; border-bottom: 1px solid #2c3038; margin-bottom: 20px; }
-.tab-btn {
-  background: none; border: none; padding: 10px 2px; margin-bottom: -1px; cursor: pointer;
-  font-family: inherit; font-size: 14px; font-weight: 500; color: #9aa0a8;
-  border-bottom: 3px solid transparent; transition: color .12s, border-color .12s;
+.filter-toolbar input:focus-visible, .filter-toolbar select:focus-visible {
+  outline: none; border-color: var(--accent); box-shadow: 0 0 0 3px rgba(110,168,254,.25);
 }
-.tab-btn.active { color: #f2f3f5; font-weight: 650; border-bottom-color: #f2f3f5; }
-.tab-btn:hover { color: #f2f3f5; }
+
+/* s-table-row renders through Shadow DOM, so page-level CSS can't reach
+   into it to tint the row background -- the status color bar is
+   rendered as real light-DOM content inside the Order cell instead,
+   which works reliably regardless of the row's own internal styling. */
+.order-cell { border-left: 4px solid #c9cccf; padding-left: 8px; }
+.table-scroll { overflow-x: auto; width: 100%; }
+
+/* Shopify's current nav style: a rounded "pill" behind the active tab
+   rather than an underline -- matches the segmented-control look
+   Shopify Admin moved to. s-button can't be restyled this way (locked
+   internals), so these are plain buttons instead. */
+.tabs { display: flex; gap: 4px; margin-bottom: 24px; background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius-md); padding: 4px; width: fit-content; }
+.tab-btn {
+  background: none; border: none; padding: 8px 16px; cursor: pointer; border-radius: var(--radius-sm);
+  font-family: inherit; font-size: 13px; font-weight: 500; color: var(--text-muted);
+  transition: background .12s, color .12s;
+}
+.tab-btn.active { color: var(--text); font-weight: 600; background: var(--surface-active); }
+.tab-btn:not(.active):hover { color: var(--text); background: var(--surface-hover); }
+
+.back-btn {
+  display: inline-flex; align-items: center; gap: 6px; background: none; border: none; cursor: pointer;
+  font-family: inherit; font-size: 13px; font-weight: 500; color: var(--text-muted);
+  padding: 6px 10px 6px 8px; margin: 0 0 16px -8px; border-radius: var(--radius-sm); transition: background .12s, color .12s;
+}
+.back-btn:hover { color: var(--text); background: var(--surface); }
+
 /* Consolidates each row's buttons behind a single "..." trigger instead
    of stacking them inline -- the single biggest thing making the table
    feel like a raw spreadsheet rather than a real Shopify list. */
 .action-menu { position: relative; }
-.action-menu summary { list-style: none; cursor: pointer; width: 28px; height: 28px; border-radius: 6px;
-  border: 1px solid #343a42; display: flex; align-items: center; justify-content: center; font-size: 16px; color: #c4c8ce; }
+.action-menu summary { list-style: none; cursor: pointer; width: 28px; height: 28px; border-radius: var(--radius-sm);
+  border: 1px solid #c9cccf; display: flex; align-items: center; justify-content: center; font-size: 16px; color: #4a4a4a; }
 .action-menu summary::-webkit-details-marker { display: none; }
-.action-menu summary:hover { background: #22262e; }
-.action-menu[open] summary { background: #2c3038; }
+.action-menu summary:hover { background: #f1f1f1; }
+.action-menu[open] summary { background: #e4e5e7; }
 .action-menu-content {
-  position: absolute; right: 0; top: 32px; z-index: 20; background: #1a1d23; border: 1px solid #343a42;
-  border-radius: 8px; box-shadow: 0 8px 24px rgba(0,0,0,.45); padding: 8px; display: flex;
+  position: absolute; right: 0; top: 32px; z-index: 20; background: #fff; border: 1px solid #e3e3e3;
+  border-radius: var(--radius-sm); box-shadow: 0 4px 12px rgba(0,0,0,.12); padding: 8px; display: flex;
   flex-direction: column; gap: 6px; min-width: 160px;
 }
+
 /* s-page defaults to a constrained, form-like reading width -- this is a
    data table, not a form, so it should use the full available width. */
 /* s-page's internal padding/max-width can't be overridden (Shopify locks
@@ -1994,49 +2032,40 @@ a:visited { color: #9c8cff; }
    be here never actually took effect visually despite being present in
    the markup) -- dropped it for a plain full-width wrapper + real <h1>
    instead, keeping only the inner components (table/badges/buttons) as
-   Polaris elements. Polaris web components are closed-shadow-DOM (can't
-   be restyled from here at all) but pick up dark mode themselves from
-   the color-scheme hint above, the same way Shopify Admin's own dark
-   mode works. */
-html, body {
-  background: #0f1115;
-}
-body {
-  margin: 0; padding: 16px 24px; box-sizing: border-box; color: #f2f3f5;
-  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
-}
-.page-wrap { width: 100%; }
-.page-wrap h1 { font-size: 20px; font-weight: 650; margin: 0 0 16px; letter-spacing: -.01em; color: #f2f3f5; }
+   Polaris elements. */
+
 .clickable-row { cursor: pointer; }
-.clickable-row:hover { background: #1a1d23; }
+
 .detail-modal-overlay {
-  position: fixed; inset: 0; background: rgba(0,0,0,.65); z-index: 100;
+  position: fixed; inset: 0; background: rgba(0,0,0,.6); z-index: 100;
   display: flex; align-items: center; justify-content: center;
 }
 .detail-modal {
-  background: #1a1d23; border: 1px solid #2c3038; border-radius: 12px; padding: 24px; max-width: 640px; width: 90%;
-  max-height: 85vh; overflow-y: auto; position: relative; box-shadow: 0 16px 48px rgba(0,0,0,.5); color: #f2f3f5;
+  background: var(--surface); border: 1px solid var(--border-strong); border-radius: var(--radius-lg);
+  padding: 28px; max-width: 640px; width: 90%; max-height: 85vh; overflow-y: auto; position: relative;
+  box-shadow: 0 24px 60px rgba(0,0,0,.55); color: var(--text);
 }
+.detail-modal h2 { color: var(--text); }
 .detail-modal-close {
-  position: absolute; top: 12px; right: 16px; border: none; background: none;
-  font-size: 22px; cursor: pointer; color: #9aa0a8; line-height: 1;
+  position: absolute; top: 14px; right: 16px; border: none; background: none; width: 28px; height: 28px;
+  border-radius: var(--radius-sm); font-size: 20px; cursor: pointer; color: var(--text-muted); line-height: 1;
 }
-.detail-modal-close:hover { color: #f2f3f5; }
+.detail-modal-close:hover { color: var(--text); background: var(--surface-hover); }
 .detail-table { width: 100%; border-collapse: collapse; font-size: 13px; margin: 10px 0; }
-.detail-table th, .detail-table td { text-align: left; padding: 6px 8px; border-bottom: 1px solid #2c3038; }
-.detail-table th { color: #9aa0a8; font-weight: 600; }
-.detail-table .limiting { background: #3a2f16; font-weight: 650; }
-.overview-tiles { display: flex; gap: 12px; flex-wrap: wrap; margin-bottom: 20px; }
+.detail-table th, .detail-table td { text-align: left; padding: 8px; border-bottom: 1px solid var(--border); }
+.detail-table th { color: var(--text-muted); font-weight: 600; font-size: 12px; text-transform: uppercase; letter-spacing: .03em; }
+.detail-table .limiting td:first-child { border-left: 3px solid var(--warning); }
+.detail-table .limiting { background: rgba(255,184,61,.08); font-weight: 600; }
+
+.overview-tiles { display: flex; gap: 14px; flex-wrap: wrap; margin-bottom: 24px; }
 .overview-tile {
-  flex: 1; min-width: 180px; background: #1a1d23; border: 1px solid #2c3038; border-left: 4px solid #6d7580;
-  border-radius: 10px; padding: 14px 16px; cursor: pointer; transition: border-color .12s, transform .08s;
+  flex: 1; min-width: 190px; background: var(--surface); border: 1px solid var(--border);
+  border-radius: var(--radius-md); padding: 16px 18px; cursor: pointer; transition: border-color .12s, background .12s;
 }
-.overview-tile:hover { border-color: #454b54; transform: translateY(-1px); }
-.back-btn {
-  display: inline-flex; align-items: center; gap: 6px; background: none; border: none; cursor: pointer;
-  font-family: inherit; font-size: 13px; font-weight: 500; color: #9aa0a8; padding: 0 0 14px; margin: 0;
-}
-.back-btn:hover { color: #f2f3f5; }
+.overview-tile:hover { border-color: var(--border-strong); background: var(--surface-hover); }
+.tile-label { display: flex; align-items: center; gap: 7px; color: var(--text-muted); font-size: 12px; font-weight: 500; margin-bottom: 8px; }
+.tile-dot { width: 8px; height: 8px; border-radius: 50%; flex-shrink: 0; }
+.tile-value { font-size: 28px; font-weight: 650; color: var(--text); letter-spacing: -.01em; }
 """
 
 FINANCIAL_BADGE = {
@@ -2449,9 +2478,11 @@ def render_overview_section(days=30):
     catalog_issues = missing_from_odoo + missing_bom
 
     def tile(label, value, tone, tab):
-        color = {"critical": "#d72c0d", "warning": "#8a6116", "success": "#008060", "neutral": "#6d7175"}[tone]
-        return (f'<div class="overview-tile" data-jump-tab="{tab}" style="border-left-color:{color}">'
-                f'<div class="muted">{label}</div><div style="font-size:26px;font-weight:700">{value}</div></div>')
+        color = {"critical": "var(--critical)", "warning": "var(--warning)",
+                 "success": "var(--success)", "neutral": "var(--text-faint)"}[tone]
+        return (f'<div class="overview-tile" data-jump-tab="{tab}">'
+                f'<div class="tile-label"><span class="tile-dot" style="background:{color}"></span>{label}</div>'
+                f'<div class="tile-value">{value}</div></div>')
 
     tiles = (
         tile("Orders need attention", flagged, "critical" if flagged else "success", "orders")
