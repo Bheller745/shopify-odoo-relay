@@ -1939,28 +1939,27 @@ def audit_sync(days):
 
 
 DASHBOARD_CSS = """
-/* ---- Dark shell, matched to Shopify Admin's current dark theme ----
+/* ---- Light theme, matched to Shopify Admin's actual look ----
    Polaris web components (s-table, s-section, s-badge, s-button, ...)
    are closed-shadow-DOM: this page's CSS cannot reach their internals
    at all, confirmed repeatedly (the row-tint and s-page-width attempts
-   below). They render as light/white cards regardless of what this
-   page does. Fighting that (e.g. a blanket dark `color` on <body>,
-   which this used to have) just made text unreadable where it
-   inherited into those white cards -- so instead this embraces it:
-   a dark app shell (tabs, tiles, modal, filter bar) around light
-   Polaris content cards, which is the same light-card-on-tinted-chrome
-   structure Shopify Admin itself uses. Nothing here sets a page-wide
-   text color for exactly that reason. */
+   below). They always render as light/white cards no matter what this
+   page's own CSS does -- a dark shell around them was tried and looked
+   like two mismatched halves, so this matches them instead: the same
+   soft-gray-canvas-plus-white-card structure Shopify Admin itself uses.
+   Pure light theme throughout means body can safely set a real text
+   color -- no more risk of it inheriting into those white cards as
+   light-on-white, which is what happened during the dark attempt. */
 :root {
-  --bg: #121212; --surface: #1c1c1e; --surface-hover: #242426; --surface-active: #2a2a2d;
-  --border: #303032; --border-strong: #3d3d40;
-  --text: #e8e8ea; --text-muted: #94949a; --text-faint: #6b6b70;
-  --accent: #6ea8fe; --success: #3dd598; --critical: #ff6166; --warning: #ffb83d;
+  --bg: #f6f6f7; --surface: #ffffff; --surface-hover: #f1f1f1; --surface-active: #e4e5e7;
+  --border: #e3e3e3; --border-strong: #c9cccf;
+  --text: #1a1a1a; --text-muted: #6d7175; --text-faint: #8c9196;
+  --accent: #2c6ecb; --success: #008060; --critical: #d72c0d; --warning: #b98900;
   --radius-sm: 6px; --radius-md: 10px; --radius-lg: 14px;
 }
 html, body { background: var(--bg); }
 body {
-  margin: 0; padding: 20px 28px 40px; box-sizing: border-box;
+  margin: 0; padding: 20px 28px 40px; box-sizing: border-box; color: var(--text);
   font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
   -webkit-font-smoothing: antialiased;
 }
@@ -1980,7 +1979,7 @@ a:hover { text-decoration: underline; }
 .filter-toolbar input[type=text]::placeholder { color: var(--text-faint); }
 .filter-toolbar input[type=text] { flex: 1; min-width: 180px; }
 .filter-toolbar input:focus-visible, .filter-toolbar select:focus-visible {
-  outline: none; border-color: var(--accent); box-shadow: 0 0 0 3px rgba(110,168,254,.25);
+  outline: none; border-color: var(--accent); box-shadow: 0 0 0 3px rgba(44,110,203,.2);
 }
 
 /* s-table-row renders through Shadow DOM, so page-level CSS can't reach
@@ -2043,7 +2042,7 @@ a:hover { text-decoration: underline; }
 .detail-modal {
   background: var(--surface); border: 1px solid var(--border-strong); border-radius: var(--radius-lg);
   padding: 28px; max-width: 640px; width: 90%; max-height: 85vh; overflow-y: auto; position: relative;
-  box-shadow: 0 24px 60px rgba(0,0,0,.55); color: var(--text);
+  box-shadow: 0 12px 32px rgba(0,0,0,.18); color: var(--text);
 }
 .detail-modal h2 { color: var(--text); }
 .detail-modal-close {
@@ -2055,7 +2054,7 @@ a:hover { text-decoration: underline; }
 .detail-table th, .detail-table td { text-align: left; padding: 8px; border-bottom: 1px solid var(--border); }
 .detail-table th { color: var(--text-muted); font-weight: 600; font-size: 12px; text-transform: uppercase; letter-spacing: .03em; }
 .detail-table .limiting td:first-child { border-left: 3px solid var(--warning); }
-.detail-table .limiting { background: rgba(255,184,61,.08); font-weight: 600; }
+.detail-table .limiting { background: #fff4e4; font-weight: 600; }
 
 .overview-tiles { display: flex; gap: 14px; flex-wrap: wrap; margin-bottom: 24px; }
 .overview-tile {
