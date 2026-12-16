@@ -1191,9 +1191,11 @@ def fetch_all_shopify_products_slim(token):
     images, etc. for every one of 2000+ products, which is what pushed the
     first full-catalog inventory-sync attempt over Render's timeout.
     Variants still come back with sku/inventory_item_id/inventory_management/
-    inventory_policy, everything compute_available_to_sell's caller needs."""
+    inventory_policy, everything compute_available_to_sell's caller needs.
+    product_type included too -- cheap (Shopify just returns one more key
+    per product) and lets the inventory tab group by it."""
     url = (f"https://{SHOPIFY_STORE_DOMAIN}/admin/api/{SHOPIFY_API_VERSION}/products.json"
-           f"?limit=250&fields=id,title,variants")
+           f"?limit=250&fields=id,title,product_type,variants")
     products = []
     while url:
         req = urllib.request.Request(url, headers={"X-Shopify-Access-Token": token})
@@ -1372,6 +1374,131 @@ def compute_available_to_sell(template_ids, odoo_call=odoo):
     return result
 
 
+def product_availability_detail(sku, odoo_call=odoo):
+    """Same inputs compute_available_to_sell actually used for this one
+    SKU, broken out line-by-line -- which component is the bottleneck,
+    what's incoming to fix it, basic cost/price. Built for the inventory
+    tab's "why is this out of stock" click-through."""
+    tmpl = odoo_call("product.template", "search_read", [[("default_code", "=", sku)]],
+        {"fields": ["id", "name", "qty_available", "bom_ids", "standard_price", "list_price"], "limit": 1})
+    if not tmpl:
+        return None
+    t = tmpl[0]
+    detail = {
+        "sku": sku, "name": t["name"], "on_hand": t["qty_available"],
+        "cost": t.get("standard_price"), "price": t.get("list_price"),
+        "has_bom": False, "components": [], "buildable_from_components": 0,
+        "incoming": [],
+    }
+    if not t["bom_ids"]:
+        detail["available_to_sell"] = t["qty_available"]
+        return detail
+
+    boms = odoo_call("mrp.bom", "read", t["bom_ids"], {"fields": ["bom_line_ids"]})
+    bom = boms[-1]  # last one wins, same tie-break compute_available_to_sell uses
+    detail["has_bom"] = True
+    lines = odoo_call("mrp.bom.line", "read", bom["bom_line_ids"], {"fields": ["product_id", "product_qty"]})
+    component_ids = [l["product_id"][0] for l in lines]
+    comps = odoo_call("product.product", "read", component_ids,
+        {"fields": ["default_code", "display_name", "qty_available", "is_storable"]}) if component_ids else []
+    comp_by_id = {c["id"]: c for c in comps}
+
+    min_buildable = None
+    limiting_variant_id = None
+    for l in lines:
+        comp = comp_by_id.get(l["product_id"][0])
+        if comp and comp["is_storable"]:
+            needed = l["product_qty"]
+            buildable_from_this = int(comp["qty_available"] / needed) if needed else 0
+            if min_buildable is None or buildable_from_this < min_buildable:
+                min_buildable = buildable_from_this
+                limiting_variant_id = l["product_id"][0]
+
+    rows = []
+    for l in lines:
+        comp = comp_by_id.get(l["product_id"][0])
+        if not comp:
+            continue
+        needed = l["product_qty"]
+        row = {
+            "sku": comp.get("default_code"), "name": comp.get("display_name"),
+            "qty_available": comp["qty_available"], "needed_per_unit": needed,
+            "tracked": comp["is_storable"], "limiting": False,
+        }
+        if comp["is_storable"]:
+            row["buildable_from_this"] = int(comp["qty_available"] / needed) if needed else 0
+            row["limiting"] = (l["product_id"][0] == limiting_variant_id)
+        rows.append(row)
+
+    detail["components"] = rows
+    detail["buildable_from_components"] = min_buildable or 0
+    detail["available_to_sell"] = t["qty_available"] + (min_buildable or 0)
+
+    if limiting_variant_id:
+        po_lines = odoo_call("purchase.order.line", "search_read",
+            [[("product_id", "=", limiting_variant_id), ("state", "=", "purchase")]],
+            {"fields": ["order_id", "product_qty", "qty_received", "date_planned"]})
+        for pl in po_lines:
+            remaining = pl["product_qty"] - pl["qty_received"]
+            if remaining > 0.001:
+                detail["incoming"].append({
+                    "po": pl["order_id"][1], "qty": remaining,
+                    "date_planned": pl.get("date_planned"),
+                })
+        detail["incoming"].sort(key=lambda r: r["date_planned"] or "")
+    return detail
+
+
+def render_inventory_detail(detail):
+    if detail is None:
+        return '<s-banner tone="critical"><s-paragraph>No matching Odoo product for this SKU.</s-paragraph></s-banner>'
+
+    def money(v):
+        return f"${v:,.2f}" if v is not None else "-"
+
+    header = f"""<h2 style="margin:0 0 4px">{detail['name']}</h2>
+<p class="muted" style="margin:0 0 16px">{detail['sku']}</p>
+<div style="display:flex; gap:16px; margin-bottom:16px">
+<div><div class="muted">On hand</div><div style="font-size:18px;font-weight:650">{int(detail['on_hand'])}</div></div>
+<div><div class="muted">Buildable from components</div><div style="font-size:18px;font-weight:650">{int(detail['buildable_from_components'])}</div></div>
+<div><div class="muted">Available to sell</div><div style="font-size:18px;font-weight:650">{int(detail['available_to_sell'])}</div></div>
+<div><div class="muted">Cost / Price</div><div style="font-size:14px">{money(detail['cost'])} / {money(detail['price'])}</div></div>
+</div>"""
+
+    if not detail["has_bom"]:
+        return header + '<s-paragraph class="muted">No BOM on this product -- available to sell is just on-hand quantity.</s-paragraph>'
+
+    comp_rows = []
+    for c in detail["components"]:
+        cls = ' class="limiting"' if c["limiting"] else ""
+        if c["tracked"]:
+            build_cell = f"{c['buildable_from_this']} units ({c['qty_available']} on hand &divide; {c['needed_per_unit']} per unit)"
+        else:
+            build_cell = '<span class="muted">not stock-tracked, ignored</span>'
+        comp_rows.append(
+            f"<tr{cls}><td>{c['sku'] or '-'}</td><td>{c['name']}</td>"
+            f"<td>{c['qty_available']}</td><td>{c['needed_per_unit']}</td><td>{build_cell}</td></tr>"
+        )
+
+    incoming_html = ""
+    if detail["incoming"]:
+        incoming_rows = "".join(
+            f"<tr><td>{i['po']}</td><td>{i['qty']}</td><td>{i['date_planned'] or 'no date set'}</td></tr>"
+            for i in detail["incoming"]
+        )
+        incoming_html = f"""<p style="margin:16px 0 4px"><b>Incoming for the limiting component:</b></p>
+<table class="detail-table"><tr><th>PO</th><th>Qty</th><th>Expected</th></tr>{incoming_rows}</table>"""
+    elif detail["buildable_from_components"] == 0:
+        incoming_html = '<s-banner tone="warning"><s-paragraph>No open purchase order for the limiting component -- nothing incoming to restock this.</s-paragraph></s-banner>'
+
+    return header + f"""<p class="muted" style="margin:0 0 4px">BOM components (the lowest buildable count below caps this product -- highlighted row):</p>
+<table class="detail-table">
+<tr><th>Component SKU</th><th>Name</th><th>On hand</th><th>Needed/unit</th><th>Buildable from this</th></tr>
+{''.join(comp_rows)}
+</table>
+{incoming_html}"""
+
+
 def sync_inventory_to_shopify(sku_filter=None, dry_run=False, odoo_call=odoo, on_progress=None):
     """Computes available-to-sell for every real (non-service) Shopify
     SKU and pushes it to Shopify's inventory level for that SKU's variant.
@@ -1395,6 +1522,7 @@ def sync_inventory_to_shopify(sku_filter=None, dry_run=False, odoo_call=odoo, on
                 "inventory_management": v.get("inventory_management"),
                 "inventory_policy": v.get("inventory_policy"),
                 "product_title": p.get("title"),
+                "product_type": p.get("product_type") or "",
             }
 
     if not variants_by_sku:
@@ -1424,6 +1552,7 @@ def sync_inventory_to_shopify(sku_filter=None, dry_run=False, odoo_call=odoo, on
             "sku": sku, "product_title": variant["product_title"], "available_to_sell": qty,
             "inventory_management": variant["inventory_management"],
             "inventory_policy": variant["inventory_policy"],
+            "product_type": variant["product_type"],
             "tracked": variant["inventory_management"] == "shopify",
         }
         if not row["tracked"]:
@@ -1851,6 +1980,24 @@ body {
 }
 .page-wrap { width: 100%; }
 .page-wrap h1 { font-size: 20px; font-weight: 650; margin: 0 0 16px; letter-spacing: -.01em; }
+.clickable-row { cursor: pointer; }
+.clickable-row:hover { background: #f6f6f7; }
+.detail-modal-overlay {
+  position: fixed; inset: 0; background: rgba(0,0,0,.4); z-index: 100;
+  display: flex; align-items: center; justify-content: center;
+}
+.detail-modal {
+  background: #fff; border-radius: 10px; padding: 24px; max-width: 640px; width: 90%;
+  max-height: 85vh; overflow-y: auto; position: relative;
+}
+.detail-modal-close {
+  position: absolute; top: 12px; right: 16px; border: none; background: none;
+  font-size: 22px; cursor: pointer; color: #6d7175; line-height: 1;
+}
+.detail-modal-close:hover { color: #1a1a1a; }
+.detail-table { width: 100%; border-collapse: collapse; font-size: 13px; margin: 10px 0; }
+.detail-table th, .detail-table td { text-align: left; padding: 6px 8px; border-bottom: 1px solid #ececec; }
+.detail-table .limiting { background: #fff4e4; font-weight: 650; }
 """
 
 FINANCIAL_BADGE = {
@@ -2073,16 +2220,15 @@ def render_inventory_section(snapshot):
             return (2, 0, r.get("sku", ""))
         return (0 if qty == 0 else 1, qty, r.get("sku", ""))
 
-    body_rows = []
-    for r in sorted(results, key=sort_key):
+    def row_html(r):
         sku = r.get("sku", "")
         title = r.get("product_title") or sku
         qty = r.get("available_to_sell")
         if "error" in r:
-            status, tone, bar_color, qty_cell = "error", "critical", "#d72c0d", "-"
+            status, bar_color, qty_cell = "error", "#d72c0d", "-"
             badge_html = '<s-badge tone="critical">Error</s-badge>'
         elif "skipped" in r:
-            status, tone, bar_color = "untracked", "neutral", "#8a8a8a"
+            status, bar_color = "untracked", "#8a8a8a"
             qty_cell = "-"
             badge_html = '<s-badge tone="neutral">Not tracked</s-badge>'
         elif qty == 0:
@@ -2093,8 +2239,8 @@ def render_inventory_section(snapshot):
             status, bar_color = "in", "#008060"
             qty_cell = str(int(qty))
             badge_html = '<s-badge tone="success">In stock</s-badge>'
-        body_rows.append(
-            f'<s-table-row data-status="{status}" data-search="{(sku + " " + title).lower()}">'
+        return (
+            f'<s-table-row class="clickable-row" data-sku="{sku}" data-status="{status}" data-search="{(sku + " " + title).lower()}">'
             f'<s-table-cell><div class="order-cell" style="border-left-color:{bar_color}">'
             f'<b class="nowrap">{sku}</b></div></s-table-cell>'
             f'<s-table-cell>{title}</s-table-cell>'
@@ -2102,6 +2248,31 @@ def render_inventory_section(snapshot):
             f'<s-table-cell class="nowrap">{qty_cell}</s-table-cell>'
             f'</s-table-row>'
         )
+
+    # Group by Shopify's own product_type (Loaded Pickguards, Wiring
+    # Harnesses, Parts, ...) rather than one giant flat list -- blank/
+    # uncategorized sorts last since it's the exception, not the norm.
+    groups = {}
+    for r in results:
+        groups.setdefault(r.get("product_type") or "Uncategorized", []).append(r)
+    group_names = sorted(groups, key=lambda g: (g == "Uncategorized", g))
+
+    sections = []
+    for group_name in group_names:
+        group_rows = sorted(groups[group_name], key=sort_key)
+        sections.append(f"""<s-section heading="{group_name} ({len(group_rows)})">
+<div class="table-scroll">
+<s-table>
+<s-table-header-row>
+<s-table-header>SKU</s-table-header><s-table-header>Product</s-table-header><s-table-header>Status</s-table-header><s-table-header>Available</s-table-header>
+</s-table-header-row>
+<s-table-body>
+{''.join(row_html(r) for r in group_rows)}
+</s-table-body>
+</s-table>
+</div>
+</s-section>""")
+
     return f"""<s-stack gap="base">
 <div style="display:flex; gap:12px; width:100%;">
 <s-section heading="Last synced" style="flex:1"><s-paragraph>{age}</s-paragraph></s-section>
@@ -2113,15 +2284,12 @@ def render_inventory_section(snapshot):
   <input type="text" id="i-search" placeholder="Search SKU or product title...">
   <select id="i-status"><option value="">All products</option><option value="out">Out of stock</option><option value="in">In stock</option><option value="error">Error</option><option value="untracked">Not tracked</option></select>
 </div>
-<div class="table-scroll">
-<s-table>
-<s-table-header-row>
-<s-table-header>SKU</s-table-header><s-table-header>Product</s-table-header><s-table-header>Status</s-table-header><s-table-header>Available</s-table-header>
-</s-table-header-row>
-<s-table-body id="inventory-table-body">
-{''.join(body_rows) if body_rows else '<s-table-row><s-table-cell colspan="4">No sync has run yet -- check back in a few minutes.</s-table-cell></s-table-row>'}
-</s-table-body>
-</s-table>
+{''.join(sections) if sections else '<s-section><s-paragraph>No sync has run yet -- check back in a few minutes.</s-paragraph></s-section>'}
+<div id="inventory-detail-modal" class="detail-modal-overlay" style="display:none">
+  <div class="detail-modal">
+    <button type="button" class="detail-modal-close" id="inventory-detail-close">&times;</button>
+    <div id="inventory-detail-body">Loading...</div>
+  </div>
 </div>
 </s-stack>"""
 
@@ -2452,17 +2620,50 @@ function wireProductFilters() {
 function wireInventoryFilters() {
   const search = document.getElementById('i-search');
   const status = document.getElementById('i-status');
-  if (!search) return;
-  function apply() {
-    const q = search.value.toLowerCase();
-    const rows = document.querySelectorAll('#inventory-table-body s-table-row');
-    rows.forEach(function(row) {
-      const matchesSearch = !q || row.dataset.search.includes(q);
-      const matchesFilter = !status.value || row.dataset.status === status.value;
-      row.style.display = (matchesSearch && matchesFilter) ? '' : 'none';
-    });
+  if (search) {
+    function apply() {
+      const q = search.value.toLowerCase();
+      const rows = document.querySelectorAll('#inventory-content s-table-row[data-sku]');
+      rows.forEach(function(row) {
+        const matchesSearch = !q || row.dataset.search.includes(q);
+        const matchesFilter = !status.value || row.dataset.status === status.value;
+        row.style.display = (matchesSearch && matchesFilter) ? '' : 'none';
+      });
+    }
+    [search, status].forEach(function(el) { el.addEventListener('input', apply); });
   }
-  [search, status].forEach(function(el) { el.addEventListener('input', apply); });
+  wireInventoryRowClicks();
+}
+
+async function showInventoryDetail(sku) {
+  const modal = document.getElementById('inventory-detail-modal');
+  const body = document.getElementById('inventory-detail-body');
+  if (!modal || !body) return;
+  modal.style.display = 'flex';
+  body.innerHTML = 'Loading...';
+  try {
+    const headers = await window.__dashAuthHeaders();
+    const resp = await fetch('/' + window.__dashBase + '/inventory-detail?sku=' + encodeURIComponent(sku), { headers: headers });
+    if (!resp.ok) {
+      body.innerHTML = '<s-banner tone="critical"><s-paragraph>Failed to load (' + resp.status + '): ' + await resp.text() + '</s-paragraph></s-banner>';
+      return;
+    }
+    body.innerHTML = await resp.text();
+  } catch (err) {
+    body.innerHTML = '<s-banner tone="critical"><s-paragraph>Error: ' + err.message + '</s-paragraph></s-banner>';
+  }
+}
+
+function wireInventoryRowClicks() {
+  document.querySelectorAll('#inventory-content s-table-row[data-sku]').forEach(function(row) {
+    row.addEventListener('click', function() { showInventoryDetail(row.dataset.sku); });
+  });
+  const closeBtn = document.getElementById('inventory-detail-close');
+  const overlay = document.getElementById('inventory-detail-modal');
+  if (closeBtn && overlay) {
+    closeBtn.addEventListener('click', function() { overlay.style.display = 'none'; });
+    overlay.addEventListener('click', function(e) { if (e.target === overlay) overlay.style.display = 'none'; });
+  }
 }
 
 function wireHistoryFilters() {
@@ -2576,6 +2777,7 @@ def render_dashboard(rows, days):
 <div id="history-content" style="display:none">Loading...</div>
 </div>
 <script>{FILTER_JS}
+window.__dashBase = 'dashboard';
 const ODOO_BASE_URL = {json.dumps(ODOO_URL)};
 let currentDays = {days};
 async function getAuthHeaders() {{ return {{}}; }}
@@ -3024,6 +3226,17 @@ def dashboard_history_data():
     return Response(render_history_section(), mimetype="text/html")
 
 
+@app.route("/dashboard/inventory-detail", methods=["GET"])
+def dashboard_inventory_detail():
+    if not check_dashboard_auth():
+        return Response("Authentication required", 401, {"WWW-Authenticate": 'Basic realm="920D Sync Dashboard"'})
+    sku = (request.args.get("sku") or "").strip()
+    if not sku:
+        return Response("sku is required", 400)
+    detail = product_availability_detail(sku)
+    return Response(render_inventory_detail(detail), mimetype="text/html")
+
+
 def _b64url_decode(s):
     return base64.urlsafe_b64decode(s + "=" * (-len(s) % 4))
 
@@ -3090,6 +3303,7 @@ def embedded_app():
 <div id="history-content" style="display:none">Loading...</div>
 </div>
 <script>{FILTER_JS}
+window.__dashBase = 'app';
 const ODOO_BASE_URL = {json.dumps(ODOO_URL)};
 let currentDays = 60;
 let productsLoaded = false;
@@ -3227,6 +3441,18 @@ def app_history_data():
     if not check_session_token_auth():
         return Response("Invalid session token", 401, {"X-Shopify-Retry-Invalid-Session-Request": "1"})
     return Response(render_history_section(), mimetype="text/html")
+
+
+@app.route("/app/inventory-detail", methods=["GET"])
+def app_inventory_detail():
+    """Embedded-app equivalent of /dashboard/inventory-detail."""
+    if not check_session_token_auth():
+        return Response("Invalid session token", 401, {"X-Shopify-Retry-Invalid-Session-Request": "1"})
+    sku = (request.args.get("sku") or "").strip()
+    if not sku:
+        return Response("sku is required", 400)
+    detail = product_availability_detail(sku)
+    return Response(render_inventory_detail(detail), mimetype="text/html")
 
 
 @app.route("/healthz", methods=["GET"])
