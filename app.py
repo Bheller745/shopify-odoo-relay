@@ -2002,6 +2002,15 @@ a:hover { text-decoration: underline; }
 .tab-btn.active { color: var(--text); font-weight: 600; background: var(--surface-active); }
 .tab-btn:not(.active):hover { color: var(--text); background: var(--surface-hover); }
 
+.subview-toggle { display: flex; gap: 4px; margin-bottom: 14px; background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius-sm); padding: 3px; width: fit-content; }
+.subview-btn {
+  background: none; border: none; padding: 6px 14px; cursor: pointer; border-radius: 5px;
+  font-family: inherit; font-size: 12px; font-weight: 500; color: var(--text-muted);
+  transition: background .12s, color .12s;
+}
+.subview-btn.active { color: var(--text); font-weight: 600; background: var(--surface-active); }
+.subview-btn:not(.active):hover { color: var(--text); background: var(--surface-hover); }
+
 .back-btn {
   display: inline-flex; align-items: center; gap: 6px; background: none; border: none; cursor: pointer;
   font-family: inherit; font-size: 13px; font-weight: 500; color: var(--text-muted);
@@ -2340,6 +2349,29 @@ def render_inventory_section(snapshot):
 </div>
 </s-section>""")
 
+    # "Needs ordering" = Parts/Components that are actually out of stock --
+    # the raw materials bought from suppliers, not the finished pickguards/
+    # harnesses assembled from them (those get built, not ordered).
+    ORDERABLE_TYPES = {"Parts", "Components"}
+    to_order = sorted(
+        (r for r in results if (r.get("product_type") or "") in ORDERABLE_TYPES
+         and r.get("available_to_sell") == 0 and "error" not in r),
+        key=sort_key,
+    )
+    to_order_html = f"""<s-section heading="Needs ordering ({len(to_order)})">
+<div class="table-scroll">
+<s-table>
+<s-table-header-row>
+<s-table-header>SKU</s-table-header><s-table-header>Product</s-table-header><s-table-header>Status</s-table-header><s-table-header>Available</s-table-header>
+</s-table-header-row>
+<s-table-body>
+{''.join(row_html(r) for r in to_order) if to_order else ''}
+</s-table-body>
+</s-table>
+</div>
+{'<s-paragraph>Nothing to order right now.</s-paragraph>' if not to_order else ''}
+</s-section>""" if results else '<s-section><s-paragraph>No sync has run yet -- check back in a few minutes.</s-paragraph></s-section>'
+
     return f"""<s-stack gap="base">
 <div style="display:flex; gap:12px; width:100%;">
 <s-section heading="Last synced" style="flex:1"><s-paragraph>{age}</s-paragraph></s-section>
@@ -2347,11 +2379,20 @@ def render_inventory_section(snapshot):
 <s-section heading="Out of stock" style="flex:1"><s-paragraph>{out_of_stock}</s-paragraph></s-section>
 <s-section heading="Errors" style="flex:1"><s-paragraph>{errored}</s-paragraph></s-section>
 </div>
+<div class="subview-toggle">
+  <button type="button" class="subview-btn active" data-view="all" onclick="switchInventoryView('all')">All items</button>
+  <button type="button" class="subview-btn" data-view="order" onclick="switchInventoryView('order')">Needs ordering</button>
+</div>
 <div class="filter-toolbar">
   <input type="text" id="i-search" placeholder="Search SKU or product title...">
   <select id="i-status"><option value="">All products</option><option value="out">Out of stock</option><option value="in">In stock</option><option value="error">Error</option><option value="untracked">Not tracked</option></select>
 </div>
+<div id="inv-view-all">
 {''.join(sections) if sections else '<s-section><s-paragraph>No sync has run yet -- check back in a few minutes.</s-paragraph></s-section>'}
+</div>
+<div id="inv-view-order" style="display:none">
+{to_order_html}
+</div>
 </s-stack>"""
 
 
@@ -2535,6 +2576,16 @@ def render_overview_section(days=30):
 FILTER_JS = """
 function backButtonHtml() {
   return '<button type="button" class="back-btn" onclick="switchTab(\\'overview\\')">&larr; Back to Overview</button>';
+}
+function switchInventoryView(view) {
+  const all = document.getElementById('inv-view-all');
+  const order = document.getElementById('inv-view-order');
+  if (!all || !order) return;
+  all.style.display = view === 'all' ? '' : 'none';
+  order.style.display = view === 'order' ? '' : 'none';
+  document.querySelectorAll('.subview-btn').forEach(function(btn) {
+    btn.classList.toggle('active', btn.dataset.view === view);
+  });
 }
 function wireFilters() {
   const search = document.getElementById('f-search');
