@@ -88,30 +88,44 @@ def odoo_bg(model, method, args, kwargs=None):
 
 _inventory_sync_jobs = {}  # job_id -> {"status", "started_at", "finished_at", "results"/"error"}
 
+# Persistent history of inventory syncs, surviving process restarts.
+# Needs the Starter-plan persistent disk mounted at /data (added
+# 2026-12); on any other host (local dev, a free-tier instance with no
+# disk) the directory won't exist and writes/reads are skipped rather
+# than crashing the sync job over a logging failure.
+HISTORY_DIR = os.environ.get("INVENTORY_HISTORY_DIR", "/data")
+RUNS_LOG_PATH = os.path.join(HISTORY_DIR, "inventory_sync_runs.jsonl")
+SKU_HISTORY_PATH = os.path.join(HISTORY_DIR, "inventory_sku_history.jsonl")
+LATEST_SNAPSHOT_PATH = os.path.join(HISTORY_DIR, "inventory_latest_snapshot.json")
+
+
 # Latest full-catalog quantity-sync result, kept around so the visualizer
 # always has something to show without needing a specific job_id -- a
 # visitor to the page has no way to know which job_id was the last
 # full-catalog one otherwise. Only ever written from a FULL run (no sku
 # filter); a small manual test batch would otherwise wipe out the real
-# picture with just 1-2 products.
+# picture with just 1-2 products. Mirrored to LATEST_SNAPSHOT_PATH on
+# every write and reloaded from there at import time -- the in-memory
+# dict alone doesn't survive a restart (a redeploy, or Render swapping
+# instances during a zero-downtime deploy), which left the Inventory/
+# Overview tabs showing "never run yet" right after every single deploy
+# even though a real sync had completed minutes earlier.
 _latest_inventory_snapshot = {"updated_at": None, "results": []}
+try:
+    with open(LATEST_SNAPSHOT_PATH, "r", encoding="utf-8") as f:
+        _latest_inventory_snapshot = json.load(f)
+except (OSError, ValueError):
+    pass
 
 
 def _record_inventory_snapshot(results):
     _latest_inventory_snapshot["updated_at"] = time.time()
     _latest_inventory_snapshot["results"] = results
-
-
-# Persistent history of inventory syncs, surviving process restarts --
-# unlike _latest_inventory_snapshot above, which is just the latest
-# in-memory result and gets wiped every time Render restarts/redeploys
-# this service. Needs the Starter-plan persistent disk mounted at /data
-# (added 2026-12); on any other host (local dev, a free-tier instance
-# with no disk) the directory won't exist and writes are skipped rather
-# than crashing the sync job over a logging failure.
-HISTORY_DIR = os.environ.get("INVENTORY_HISTORY_DIR", "/data")
-RUNS_LOG_PATH = os.path.join(HISTORY_DIR, "inventory_sync_runs.jsonl")
-SKU_HISTORY_PATH = os.path.join(HISTORY_DIR, "inventory_sku_history.jsonl")
+    try:
+        with open(LATEST_SNAPSHOT_PATH, "w", encoding="utf-8") as f:
+            json.dump(_latest_inventory_snapshot, f)
+    except OSError as e:
+        print(f"[history] failed to write {LATEST_SNAPSHOT_PATH}: {e}")
 
 
 def _append_jsonl(path, obj):
