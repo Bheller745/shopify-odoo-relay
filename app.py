@@ -2081,14 +2081,28 @@ a:hover { text-decoration: underline; }
 .detail-table .limiting td:first-child { border-left: 3px solid var(--warning); }
 .detail-table .limiting { background: #fff4e4; font-weight: 600; }
 
+.inv-group-list { display: flex; flex-direction: column; }
+.inv-group { border-bottom: 1px solid var(--border); }
+.inv-group:last-child { border-bottom: none; }
 .inv-group summary {
-  cursor: pointer; list-style: none; font-size: 15px; font-weight: 600; color: var(--text);
-  padding: 2px 0 6px; display: flex; align-items: center; gap: 4px;
+  cursor: pointer; list-style: none; font-size: 14px; font-weight: 600; color: var(--text);
+  padding: 12px 4px; margin: 0 -4px; display: flex; align-items: center; justify-content: space-between;
+  gap: 12px; flex-wrap: wrap; border-radius: var(--radius-sm); transition: background .1s;
 }
+.inv-group summary:hover { background: var(--surface-hover); }
+.inv-group summary:focus-visible { outline: none; box-shadow: 0 0 0 3px rgba(44,110,203,.2); }
 .inv-group summary::-webkit-details-marker { display: none; }
-.inv-group summary::before { content: "\25BE"; font-size: 11px; color: var(--text-muted); transition: transform .12s; }
-.inv-group:not([open]) summary::before { transform: rotate(-90deg); }
-.inv-group:not([open]) summary { padding-bottom: 0; }
+.inv-group-title { display: flex; align-items: center; gap: 8px; }
+.inv-group-title::before { content: "\25BE"; font-size: 10px; color: var(--text-muted); transition: transform .12s; display: inline-block; }
+.inv-group:not([open]) .inv-group-title::before { transform: rotate(-90deg); }
+.inv-group-stats { display: flex; gap: 6px; flex-wrap: wrap; }
+.inv-group > div.table-scroll { padding: 0 4px 14px; }
+
+.count-pill { font-size: 11px; font-weight: 600; padding: 3px 9px; border-radius: 999px; white-space: nowrap; }
+.count-pill.neutral { background: #f1f1f1; color: #6d7175; }
+.count-pill.success { background: #e3f6ed; color: #007a4d; }
+.count-pill.critical { background: #fbe9e7; color: #b8260a; }
+.count-pill.warning { background: #fdf2da; color: #8a6116; }
 
 .overview-tiles { display: flex; gap: 14px; flex-wrap: wrap; margin-bottom: 24px; }
 .overview-tile {
@@ -2358,14 +2372,27 @@ def render_inventory_section(snapshot):
         groups.setdefault(r.get("product_type") or "Uncategorized", []).append(r)
     group_names = sorted(groups, key=lambda g: (g == "Uncategorized", g))
 
+    def pill(label, tone):
+        return f'<span class="count-pill {tone}">{label}</span>'
+
     sections = []
     for group_name in group_names:
         group_rows = sorted(groups[group_name], key=sort_key)
-        group_out = sum(1 for r in group_rows if r.get("available_to_sell") == 0)
-        flag = f' <span class="muted">({group_out} out of stock)</span>' if group_out else ""
-        sections.append(f"""<s-section>
-<details class="inv-group" open>
-<summary>{group_name} <span class="muted">({len(group_rows)})</span>{flag}</summary>
+        group_out = sum(1 for r in group_rows if r.get("available_to_sell") == 0 and "error" not in r)
+        group_issues = sum(1 for r in group_rows if "error" in r or "skipped" in r)
+        group_in = len(group_rows) - group_out - group_issues
+        pills = [pill(f"{len(group_rows)} total", "neutral")]
+        if group_in:
+            pills.append(pill(f"{group_in} in stock", "success"))
+        if group_out:
+            pills.append(pill(f"{group_out} out of stock", "critical"))
+        if group_issues:
+            pills.append(pill(f"{group_issues} issue(s)", "warning"))
+        sections.append(f"""<details class="inv-group" open>
+<summary>
+  <span class="inv-group-title">{group_name}</span>
+  <span class="inv-group-stats">{''.join(pills)}</span>
+</summary>
 <div class="table-scroll">
 <s-table>
 <s-table-header-row>
@@ -2376,8 +2403,7 @@ def render_inventory_section(snapshot):
 </s-table-body>
 </s-table>
 </div>
-</details>
-</s-section>""")
+</details>""")
 
     # "Needs ordering" = the actual raw components blocking production,
     # not the finished pickguards/harnesses that show as out of stock
@@ -2443,7 +2469,11 @@ def render_inventory_section(snapshot):
   <select id="i-status"><option value="">All products</option><option value="out">Out of stock</option><option value="in">In stock</option><option value="error">Error</option><option value="untracked">Not tracked</option></select>
 </div>
 <div id="inv-view-all">
-{''.join(sections) if sections else '<s-section><s-paragraph>No sync has run yet -- check back in a few minutes.</s-paragraph></s-section>'}
+<s-section>
+<div class="inv-group-list">
+{''.join(sections) if sections else '<s-paragraph>No sync has run yet -- check back in a few minutes.</s-paragraph>'}
+</div>
+</s-section>
 </div>
 <div id="inv-view-order" style="display:none">
 {to_order_html}
