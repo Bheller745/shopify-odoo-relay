@@ -2093,8 +2093,8 @@ a:hover { text-decoration: underline; }
 .inv-group summary:focus-visible { outline: none; box-shadow: 0 0 0 3px rgba(44,110,203,.2); }
 .inv-group summary::-webkit-details-marker { display: none; }
 .inv-group-title { display: flex; align-items: center; gap: 8px; }
-.inv-group-title::before { content: "\25BE"; font-size: 10px; color: var(--text-muted); transition: transform .12s; display: inline-block; }
-.inv-group:not([open]) .inv-group-title::before { transform: rotate(-90deg); }
+.inv-group-title .chevron { font-size: 10px; color: var(--text-muted); transition: transform .12s; display: inline-block; }
+.inv-group:not([open]) .inv-group-title .chevron { transform: rotate(-90deg); }
 .inv-group-stats { display: flex; gap: 6px; flex-wrap: wrap; }
 .inv-group > div.table-scroll { padding: 0 4px 14px; }
 
@@ -2390,7 +2390,7 @@ def render_inventory_section(snapshot):
             pills.append(pill(f"{group_issues} issue(s)", "warning"))
         sections.append(f"""<details class="inv-group" open>
 <summary>
-  <span class="inv-group-title">{group_name}</span>
+  <span class="inv-group-title"><span class="chevron">&#9662;</span>{group_name}</span>
   <span class="inv-group-stats">{''.join(pills)}</span>
 </summary>
 <div class="table-scroll">
