@@ -1337,7 +1337,13 @@ def compute_available_to_sell(template_ids, odoo_call=odoo):
     built from ITS OWN components (e.g. a harness sub-assembly). That
     under-counts the parent's real buildable quantity rather than
     over-counting it -- the safe direction for an error to be in, since
-    this feeds "should Shopify still let people buy this.\""""
+    this feeds "should Shopify still let people buy this.\"
+
+    Returns {tmpl_id: {"available": int, "limiting": {...} or None}} --
+    "limiting" names whichever component capped the buildable count
+    (None if there's no BOM, or no storable component line at all), so
+    callers can roll up "what do I actually need to order" without a
+    second Odoo round-trip per SKU."""
     templates = odoo_call("product.template", "read", [template_ids], {"fields": ["qty_available", "bom_ids"]})
     tmpl_by_id = {t["id"]: t for t in templates}
 
@@ -1352,12 +1358,11 @@ def compute_available_to_sell(template_ids, odoo_call=odoo):
         lines_by_bom[b["id"]] = [l for l in lines if l["id"] in b["bom_line_ids"]]
 
     component_variant_ids = list({l["product_id"][0] for l in lines})
-    component_qty = {}
-    component_storable = set()
+    component_by_id = {}
     if component_variant_ids:
-        comps = odoo_call("product.product", "read", [component_variant_ids], {"fields": ["qty_available", "is_storable"]})
-        component_qty = {c["id"]: c["qty_available"] for c in comps}
-        component_storable = {c["id"] for c in comps if c["is_storable"]}
+        comps = odoo_call("product.product", "read", [component_variant_ids],
+            {"fields": ["default_code", "display_name", "qty_available", "is_storable"]})
+        component_by_id = {c["id"]: c for c in comps}
 
     result = {}
     for tmpl_id in template_ids:
@@ -1367,7 +1372,7 @@ def compute_available_to_sell(template_ids, odoo_call=odoo):
         on_hand = t["qty_available"]
         bom = bom_by_tmpl.get(tmpl_id)
         if not bom:
-            result[tmpl_id] = on_hand
+            result[tmpl_id] = {"available": on_hand, "limiting": None}
             continue
         # Non-storable BOM lines (labor/"Assembly" placeholders, small
         # consumables like screws/templates never set up as stock-tracked)
@@ -1376,15 +1381,24 @@ def compute_available_to_sell(template_ids, odoo_call=odoo):
         # actual stocked component is plentiful. Found 2026-11-24 on
         # SWPG-HSS-B-S7W-HSS-MT: real components all had hundreds+ on hand,
         # but the untracked "Assembly" line alone drove buildable to 0.
-        bom_lines = [l for l in lines_by_bom.get(bom["id"], []) if l["product_id"][0] in component_storable]
+        bom_lines = [l for l in lines_by_bom.get(bom["id"], [])
+                     if component_by_id.get(l["product_id"][0], {}).get("is_storable")]
         if not bom_lines:
-            result[tmpl_id] = on_hand
+            result[tmpl_id] = {"available": on_hand, "limiting": None}
             continue
-        buildable = min(
-            (component_qty.get(l["product_id"][0], 0) / l["product_qty"]) if l["product_qty"] else 0
-            for l in bom_lines
-        )
-        result[tmpl_id] = on_hand + int(buildable)
+        min_buildable = None
+        limiting_comp = None
+        for l in bom_lines:
+            comp = component_by_id[l["product_id"][0]]
+            needed = l["product_qty"]
+            buildable_from_this = (comp["qty_available"] / needed) if needed else 0
+            if min_buildable is None or buildable_from_this < min_buildable:
+                min_buildable = buildable_from_this
+                limiting_comp = {
+                    "sku": comp.get("default_code"), "name": comp.get("display_name"),
+                    "on_hand": comp["qty_available"], "needed_per_unit": needed,
+                }
+        result[tmpl_id] = {"available": on_hand + int(min_buildable or 0), "limiting": limiting_comp}
     return result
 
 
@@ -1558,12 +1572,14 @@ def sync_inventory_to_shopify(sku_filter=None, dry_run=False, odoo_call=odoo, on
         if tmpl_id is None:
             results.append({"sku": sku, "error": "no matching Odoo product by SKU"})
             continue
-        qty = available.get(tmpl_id)
-        if qty is None:
+        entry = available.get(tmpl_id)
+        if entry is None:
             results.append({"sku": sku, "error": "could not compute availability"})
             continue
+        qty = entry["available"]
         row = {
             "sku": sku, "product_title": variant["product_title"], "available_to_sell": qty,
+            "limiting_component": entry["limiting"],
             "inventory_management": variant["inventory_management"],
             "inventory_policy": variant["inventory_policy"],
             "product_type": variant["product_type"],
@@ -2349,27 +2365,52 @@ def render_inventory_section(snapshot):
 </div>
 </s-section>""")
 
-    # "Needs ordering" = Parts/Components that are actually out of stock --
-    # the raw materials bought from suppliers, not the finished pickguards/
-    # harnesses assembled from them (those get built, not ordered).
-    ORDERABLE_TYPES = {"Parts", "Components"}
-    to_order = sorted(
-        (r for r in results if (r.get("product_type") or "") in ORDERABLE_TYPES
-         and r.get("available_to_sell") == 0 and "error" not in r),
-        key=sort_key,
-    )
-    to_order_html = f"""<s-section heading="Needs ordering ({len(to_order)})">
+    # "Needs ordering" = the actual raw components blocking production,
+    # not the finished pickguards/harnesses that show as out of stock
+    # because of them. Rolled up from each blocked SKU's limiting
+    # component (same bottleneck compute_available_to_sell already found
+    # for the sync push), deduplicated -- one missing pot/switch/pickup
+    # is usually blocking several finished SKUs at once.
+    to_order = {}
+    for r in results:
+        if r.get("available_to_sell") != 0 or "error" in r:
+            continue
+        comp = r.get("limiting_component")
+        if not comp or not comp.get("sku"):
+            continue
+        entry = to_order.setdefault(comp["sku"], {
+            "sku": comp["sku"], "name": comp["name"], "on_hand": comp["on_hand"],
+            "needed_per_unit": comp["needed_per_unit"], "blocks": [],
+        })
+        entry["blocks"].append(r.get("sku", ""))
+    to_order_rows = sorted(to_order.values(), key=lambda e: (-len(e["blocks"]), e["sku"]))
+
+    def order_row_html(e):
+        blocks = e["blocks"]
+        blocks_cell = ", ".join(blocks[:4]) + (f" +{len(blocks) - 4} more" if len(blocks) > 4 else "")
+        return (
+            f'<s-table-row class="clickable-row" data-sku="{e["sku"]}" data-status="blocking" '
+            f'data-search="{(e["sku"] + " " + (e["name"] or "")).lower()}">'
+            f'<s-table-cell><div class="order-cell" style="border-left-color:#d72c0d"><b class="nowrap">{e["sku"]}</b></div></s-table-cell>'
+            f'<s-table-cell>{e["name"] or ""}</s-table-cell>'
+            f'<s-table-cell class="nowrap">{e["on_hand"]} on hand &divide; {e["needed_per_unit"]} per unit</s-table-cell>'
+            f'<s-table-cell>{len(blocks)} SKU(s): {blocks_cell}</s-table-cell>'
+            f'</s-table-row>'
+        )
+
+    to_order_html = f"""<s-section heading="Needs ordering ({len(to_order_rows)})">
+<p class="muted" style="margin:0 0 10px">Components currently blocking finished SKUs from being built -- not what you have, but what you're out of.</p>
 <div class="table-scroll">
 <s-table>
 <s-table-header-row>
-<s-table-header>SKU</s-table-header><s-table-header>Product</s-table-header><s-table-header>Status</s-table-header><s-table-header>Available</s-table-header>
+<s-table-header>Component SKU</s-table-header><s-table-header>Name</s-table-header><s-table-header>Stock</s-table-header><s-table-header>Blocking</s-table-header>
 </s-table-header-row>
 <s-table-body>
-{''.join(row_html(r) for r in to_order) if to_order else ''}
+{''.join(order_row_html(e) for e in to_order_rows) if to_order_rows else ''}
 </s-table-body>
 </s-table>
 </div>
-{'<s-paragraph>Nothing to order right now.</s-paragraph>' if not to_order else ''}
+{'<s-paragraph>Nothing blocking production right now.</s-paragraph>' if not to_order_rows else ''}
 </s-section>""" if results else '<s-section><s-paragraph>No sync has run yet -- check back in a few minutes.</s-paragraph></s-section>'
 
     return f"""<s-stack gap="base">
