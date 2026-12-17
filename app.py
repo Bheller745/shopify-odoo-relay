@@ -3237,12 +3237,14 @@ wireAll(getAuthHeaders, loadOrders);
 
 
 def check_dashboard_auth():
+    if not DASHBOARD_PASSWORD:
+        return True
     auth = request.authorization
     # auth.password is None for non-Basic schemes (e.g. the embedded app's
     # "Authorization: Bearer <token>") -- hmac.compare_digest throws on
     # None instead of just failing the comparison, so that has to be
     # checked explicitly before it ever reaches compare_digest.
-    if not DASHBOARD_PASSWORD or not auth or not auth.password:
+    if not auth or not auth.password:
         return False
     return hmac.compare_digest(auth.password, DASHBOARD_PASSWORD)
 
