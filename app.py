@@ -578,19 +578,17 @@ def create_backorder_mos(order_id, order_ref):
         if qty_ordered <= 0:
             continue
 
-        already = odoo("mrp.production", "search",
-            [[("origin", "=", origin), ("product_id", "=", product_id)]], {"limit": 1})
-        if already:
-            continue
-
         # These products carry the native MTO route (for manually-created
         # orders, so Odoo auto-links an MO on confirm). That means the
         # action_confirm() call above may have ALSO just created its own
         # native MO for this exact line -- auto-confirmed, no batching, no
         # x_sale_order_id, not what the floor process expects. Cancel it
-        # before creating the real one below so there's only ever one MO
-        # per line, matching how Bennett already resolved this by hand for
-        # the first batch of duplicates on 2026-11-09.
+        # on every call, including reprocessing of an order whose real MO
+        # already exists -- a native dupe from THIS call's action_confirm()
+        # would otherwise survive the "already" skip below. Matches how
+        # Bennett already resolved this by hand for the first batch of
+        # duplicates on 2026-11-09, and again for WH/MO/00523 on 2026-12-22
+        # after the same gap let a second native dupe slip through.
         native_dupes = odoo("mrp.production", "search",
             [[("sale_line_id", "=", line["id"]), ("x_sale_order_id", "=", False),
               ("state", "not in", ["cancel", "done"])]])
@@ -599,6 +597,11 @@ def create_backorder_mos(order_id, order_ref):
                 odoo("mrp.production", "action_cancel", [[dupe_id]])
             except Exception:
                 pass  # best-effort -- the real MO still gets created below
+
+        already = odoo("mrp.production", "search",
+            [[("origin", "=", origin), ("product_id", "=", product_id)]], {"limit": 1})
+        if already:
+            continue
 
         for batch_qty in split_into_batches(qty_ordered):
             # Left in "draft" deliberately -- Bennett wants "Confirmed" (=
